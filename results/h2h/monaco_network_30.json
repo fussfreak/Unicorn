@@ -1,0 +1,40 @@
+{
+ "net": "monaco_network_30",
+ "rows": [
+  [
+   "**ARLGOS-v2** (greedy)",
+   3,
+   {
+    "queue": 0.8964713441890165,
+    "speed": 1.1239674806853435,
+    "delay": 103.05343062973449,
+    "completion": 0.18749074074074074,
+    "trip_time": 650.3513113432001,
+    "trip_delay": 577.9455303595068
+   }
+  ]
+ ],
+ "verdict": null,
+ "copied": [
+  "arlgos_labpc_monaco_network_30_seed1",
+  "arlgos_labpc_monaco_network_30_seed2",
+  "arlgos_labpc_monaco_network_30_seed3"
+ ],
+ "paper": {
+  "queue": 0.74,
+  "speed": 2.97,
+  "delay": 112.54,
+  "completion": 0.35,
+  "trip_time": 341.16,
+  "trip_delay": 222.39
+ },
+ "runs": {
+  "ARLGOS-v2": [
+   "arlgos_labpc_monaco_network_30_seed1",
+   "arlgos_labpc_monaco_network_30_seed2",
+   "arlgos_labpc_monaco_network_30_seed3"
+  ],
+  "Unicorn": [],
+  "Unicorn-multiple": []
+ }
+}

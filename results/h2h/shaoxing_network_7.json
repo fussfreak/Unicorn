@@ -1,0 +1,40 @@
+{
+ "net": "shaoxing_network_7",
+ "rows": [
+  [
+   "**ARLGOS-v2** (greedy)",
+   3,
+   {
+    "queue": 0.3729921568627451,
+    "speed": 4.146105209679011,
+    "delay": 14.049354547696396,
+    "completion": 1.2113425925925925,
+    "trip_time": 228.0319437662635,
+    "trip_delay": 129.53999447879607
+   }
+  ]
+ ],
+ "verdict": null,
+ "copied": [
+  "arlgos_labpc_shaoxing_network_7_seed1",
+  "arlgos_labpc_shaoxing_network_7_seed2",
+  "arlgos_labpc_shaoxing_network_7_seed3"
+ ],
+ "paper": {
+  "queue": 0.37,
+  "speed": 3.54,
+  "delay": 20.58,
+  "completion": 1.2,
+  "trip_time": 233.45,
+  "trip_delay": 104.55
+ },
+ "runs": {
+  "ARLGOS-v2": [
+   "arlgos_labpc_shaoxing_network_7_seed1",
+   "arlgos_labpc_shaoxing_network_7_seed2",
+   "arlgos_labpc_shaoxing_network_7_seed3"
+  ],
+  "Unicorn": [],
+  "Unicorn-multiple": []
+ }
+}

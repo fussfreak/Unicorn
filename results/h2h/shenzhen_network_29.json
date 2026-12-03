@@ -1,0 +1,40 @@
+{
+ "net": "shenzhen_network_29",
+ "rows": [
+  [
+   "**ARLGOS-v2** (greedy)",
+   3,
+   {
+    "queue": 1.1136052188552188,
+    "speed": 7.708564203067662,
+    "delay": 63.398029534641026,
+    "completion": 2.6039814814814815,
+    "trip_time": 563.2136571399872,
+    "trip_delay": 362.279405892855
+   }
+  ]
+ ],
+ "verdict": null,
+ "copied": [
+  "arlgos_labpc_shenzhen_network_29_seed1",
+  "arlgos_labpc_shenzhen_network_29_seed2",
+  "arlgos_labpc_shenzhen_network_29_seed3"
+ ],
+ "paper": {
+  "queue": 0.78,
+  "speed": 8.27,
+  "delay": 31.15,
+  "completion": 2.85,
+  "trip_time": 540.97,
+  "trip_delay": 195.04
+ },
+ "runs": {
+  "ARLGOS-v2": [
+   "arlgos_labpc_shenzhen_network_29_seed1",
+   "arlgos_labpc_shenzhen_network_29_seed2",
+   "arlgos_labpc_shenzhen_network_29_seed3"
+  ],
+  "Unicorn": [],
+  "Unicorn-multiple": []
+ }
+}

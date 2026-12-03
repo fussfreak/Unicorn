@@ -1,0 +1,40 @@
+{
+ "net": "ingolstadt_network_21",
+ "rows": [
+  [
+   "**ARLGOS-v2** (greedy)",
+   3,
+   {
+    "queue": 0.34618559540553206,
+    "speed": 5.538774438962351,
+    "delay": 227.61886745758449,
+    "completion": 0.9493796296296297,
+    "trip_time": 296.05337328912134,
+    "trip_delay": 149.99956937927257
+   }
+  ]
+ ],
+ "verdict": null,
+ "copied": [
+  "arlgos_labpc_ingolstadt_network_21_seed1",
+  "arlgos_labpc_ingolstadt_network_21_seed2",
+  "arlgos_labpc_ingolstadt_network_21_seed3"
+ ],
+ "paper": {
+  "queue": 0.2,
+  "speed": 7.17,
+  "delay": 21.0,
+  "completion": 1.08,
+  "trip_time": 252.91,
+  "trip_delay": 65.84
+ },
+ "runs": {
+  "ARLGOS-v2": [
+   "arlgos_labpc_ingolstadt_network_21_seed1",
+   "arlgos_labpc_ingolstadt_network_21_seed2",
+   "arlgos_labpc_ingolstadt_network_21_seed3"
+  ],
+  "Unicorn": [],
+  "Unicorn-multiple": []
+ }
+}

@@ -1,0 +1,40 @@
+{
+ "net": "cologne_network_8",
+ "rows": [
+  [
+   "**ARLGOS-v2** (greedy)",
+   3,
+   {
+    "queue": 0.183996632996633,
+    "speed": 8.321775353554916,
+    "delay": 1.2291799186213643,
+    "completion": 0.5591944444444443,
+    "trip_time": 92.03393174281446,
+    "trip_delay": 26.58017334751984
+   }
+  ]
+ ],
+ "verdict": null,
+ "copied": [
+  "arlgos_labpc_cologne_network_8_seed1",
+  "arlgos_labpc_cologne_network_8_seed2",
+  "arlgos_labpc_cologne_network_8_seed3"
+ ],
+ "paper": {
+  "queue": 0.14,
+  "speed": 8.35,
+  "delay": 0.67,
+  "completion": 0.56,
+  "trip_time": 89.98,
+  "trip_delay": 8.25
+ },
+ "runs": {
+  "ARLGOS-v2": [
+   "arlgos_labpc_cologne_network_8_seed1",
+   "arlgos_labpc_cologne_network_8_seed2",
+   "arlgos_labpc_cologne_network_8_seed3"
+  ],
+  "Unicorn": [],
+  "Unicorn-multiple": []
+ }
+}

@@ -31,6 +31,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $env:PYTHONPATH = ''              # the standalone SUMO installer's tools folder would shadow the env's traci
+# T15A fix (2026-12-04): the lab queue runs this right after run_arlgos.ps1 in the same process, which
+# leaves UNICORN_LIBSUMO=1 set; the non-RL env has traci only, so env\sumo_api.py would ask for libsumo
+$env:UNICORN_LIBSUMO = ''
 $env:PYTHONIOENCODING = 'utf-8'
 $env:SUMO_HOME = (& $Python -c "import sumo; print(sumo.SUMO_HOME)").Trim()   # inherited by the children
 $raw = Join-Path $OutRoot "raw"

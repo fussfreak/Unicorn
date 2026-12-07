@@ -60,7 +60,7 @@ def evaluate(args):
     from parameters import SUMO_PARAMS
     from common import machine_info, use_env_sumo
     from env.arlgos_env import ArlgosEnv
-    from models.Arlgos import ArlgosAgent
+    from models.Arlgos import ArlgosAgent, arch_kwargs
     from version_check import METRICS, episode_metrics
     use_env_sumo()
     torch.set_num_threads(1)
@@ -71,9 +71,11 @@ def evaluate(args):
         if os.environ.get('UNICORN_LIBSUMO') == '1':
             raise SystemExit('--watch needs the traci client: unset UNICORN_LIBSUMO')
         env.gui = True
-    agent = ArlgosAgent(env.graph_spec(), episodes=1, seed=0, algo=cfg['algo'], conv=cfg['conv'],
+    arch = arch_kwargs(cfg)                                     # T24 options; older runs: defaults
+    agent = ArlgosAgent(env.graph_spec(movements=arch['phase_head'] == 'movement'), episodes=1, seed=0,
+                        algo=cfg['algo'], conv=cfg['conv'],
                         inter=not cfg['no_inter'], agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'],
-                        mixer_embed=cfg['mixer_embed'])
+                        mixer_embed=cfg['mixer_embed'], **arch)
     ckpt_path = os.path.join(run, 'model', args.checkpoint)
     ckpt = torch.load(ckpt_path, map_location='cpu')
     agent.load_policy(ckpt)

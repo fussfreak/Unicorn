@@ -33,6 +33,17 @@ With SUMO, on Cologne8 (short episodes):
       channel (red_t under the mean rule) passes checks 12-13.
   16. a 'mean' run trains end to end, records the rule, refuses a resume without it and resumes
       with it; eval_arlgos.py and diag_junctions.py rebuild the run's own env
+T24 architecture options (2026-12-06; --mixer graph, --norm layer, --phase_head movement, --early_stop):
+  17. graph, per network: the default model has exactly the lab-PC runs' parameter count and the
+      same weights as one built with the three defaults named; the graph mixer is monotonic and
+      its size is the same on every network; LayerNorm keeps Q finite and bounded under a 100x
+      count surge; the movement table is complete (every movement on a lane of its own junction,
+      every real phase serves a movement, padded phases empty), leaves no aliased phase pair, and
+      the movement head scores the phases of an aliased lane pair differently; bad values and
+      graph + vdn are refused; an old config means the defaults.
+  18. SUMO: a run with all three options and --early_stop trains, records them, stops early, refuses
+      a resume with another architecture; eval_arlgos.py and diag_junctions.py rebuild the model
+      from config.json.
 Exits 1 if any check fails.
 """
 import argparse
@@ -230,6 +241,105 @@ def graph_checks(net):
         'weights {} green {} rejects {} old config {}'.format(weights_ok, green_ok, rejects, old_cfg))
 
 
+LABPC_PARAMS = {'cologne_network_8': 75138, 'arterial_network_4_4': 141186, 'grid_network_4_4': 214914,
+                'shaoxing_network_7': 112866}          # n_parameters in the lab-PC runs' config.json
+
+
+def t24_graph_checks(net):
+    """17. the T24 architecture options (models/Arlgos.py), no simulation."""
+    import numpy as np
+    import torch
+    from env.arlgos_env import ArlgosEnv
+    from models.Arlgos import ArlgosAgent, ArlgosNet, GraphQMixer, arch_kwargs
+
+    tag = net.split('_network')[0]
+    env = ArlgosEnv(server_number=186, test=False)
+    spec = env.graph_spec(movements=True)
+    j, pmax = env.n_agents, env.max_phases
+    problems = []
+
+    # default = lab-PC model, and naming the defaults changes nothing
+    a = ArlgosAgent(env.graph_spec(), episodes=10, seed=0)
+    b = ArlgosAgent(spec, episodes=10, seed=0, mixer='state', norm='none', phase_head='lane')
+    same = all(torch.equal(a.net.state_dict()[k], b.net.state_dict()[k]) for k in a.net.state_dict()) and all(
+        torch.equal(a.mixer.state_dict()[k], b.mixer.state_dict()[k]) for k in a.mixer.state_dict())
+    if a.n_parameters() != LABPC_PARAMS[net] or not same:
+        problems.append('default params {} (lab PC {}), same weights {}'.format(a.n_parameters(), LABPC_PARAMS[net], same))
+
+    # graph mixer: monotonic, size independent of the network
+    mixer = GraphQMixer()
+    qs = torch.randn(16, j, requires_grad=True)
+    c = torch.randn(16, j, 32)
+    mixer(qs, c).sum().backward()
+    g = ArlgosAgent(spec, episodes=10, seed=0, mixer='graph')
+    if float(qs.grad.min()) < 0 or g.n_parameters_split()[1] != 6369:
+        problems.append('graph mixer grad min {} size {}'.format(float(qs.grad.min()), g.n_parameters_split()[1]))
+
+    # LayerNorm: finite, bounded Q under a 100x count surge
+    torch.manual_seed(0)
+    x = torch.rand(2, env.n_nodes, 4)
+    x_surge = x.clone()
+    x_surge[..., 0] *= 100.0
+    cur = torch.zeros(2, j, dtype=torch.long)
+    nets = {k: ArlgosNet(spec, norm=k) for k in ('none', 'layer')}
+    growth = {}
+    for k, m in nets.items():
+        with torch.no_grad():
+            q0, q1 = m(x, cur), m(x_surge, cur)
+        growth[k] = float(q1.abs().max() / max(float(q0.abs().max()), 1e-9))
+        if not torch.isfinite(q1).all():
+            problems.append('{} Q not finite'.format(k))
+    if not growth['layer'] < 10.0:
+        problems.append('LayerNorm Q grew x{:.1f} under the surge (none: x{:.1f})'.format(growth['layer'], growth['none']))
+
+    # movement table
+    mn, md, pw = spec['move_node'], spec['move_dir'], spec['phase_move_w']
+    m_agent = spec['node_agent'][mn]
+    own = all(not pw[k][:, m_agent != k].any() for k in range(j))
+    served = all(pw[k, p].sum() > 0 for k in range(j) for p in range(pmax) if spec['phase_mask'][k, p])
+    padded = all(not pw[k, p].any() for k in range(j) for p in range(pmax) if not spec['phase_mask'][k, p])
+    links = sum(len(env.tls_dict[t].traffic_movement_list) for t in env.rl_tls_list)
+    alias_lane = alias_move = 0
+    pairs = []
+    for k in range(j):
+        n_ph = int(spec['phase_mask'][k].sum())
+        for p in range(n_ph):
+            for q in range(p + 1, n_ph):
+                if np.allclose(spec['phase_w'][k, p], spec['phase_w'][k, q]):
+                    alias_lane += 1
+                    pairs.append((k, p, q))
+                alias_move += np.allclose(pw[k, p], pw[k, q])
+    if not (own and served and padded and len(mn) <= links and alias_move == 0 and set(md.tolist()) <= set(range(5))):
+        problems.append('movements: own {} served {} padded {} count {}/{} aliased {}'.format(
+            own, served, padded, len(mn), links, alias_move))
+    if pairs:
+        mv = ArlgosNet(spec, phase_head='movement')
+        with torch.no_grad():
+            q = mv(x[:1], cur[:1])[0]
+        tied = [pq for pq in pairs if abs(float(q[pq[0], pq[1]] - q[pq[0], pq[2]])) < 1e-7]
+        if tied:
+            problems.append('movement head still ties aliased pairs {}'.format(tied))
+
+    # refusals and old configs
+    refused = 0
+    for kw in (dict(mixer='hyper'), dict(norm='batch'), dict(phase_head='turn'), dict(mixer='graph', algo='vdn')):
+        try:
+            ArlgosAgent(spec, episodes=10, seed=0, **kw)
+        except ValueError:
+            refused += 1
+    try:
+        ArlgosNet(env.graph_spec(), phase_head='movement')
+    except ValueError:
+        refused += 1
+    old = arch_kwargs({'algo': 'qmix'}) == {'mixer': 'state', 'norm': 'none', 'phase_head': 'lane'}
+    if refused != 5 or not old:
+        problems.append('refused {}/5, old config -> defaults {}'.format(refused, old))
+    check('{} 17. T24 options: default = lab PC ({} params); graph mixer monotonic, {} params; LayerNorm surge '
+          'x{:.1f} (none x{:.1f}); {} movements, aliased pairs {} -> {}'.format(
+              tag, a.n_parameters(), g.n_parameters_split()[1], growth['layer'], growth['none'], len(mn),
+              alias_lane, alias_move), not problems, '; '.join(problems))
+
+
 def sumo_checks():
     import numpy as np
     from env.arlgos_env import ArlgosEnv, DISTANCE, COUNT_NORM, REWARD_SCALE
@@ -403,6 +513,40 @@ def sumo_checks():
           'eval and diagnosis rebuild its env', ok, detail)
     shutil.rmtree(os.path.join(REPO, 'Train_MATSC', name), ignore_errors=True)
 
+    # 18. T24: all three architecture options + the stopping rule, end to end
+    name = '_check_t24'
+    shutil.rmtree(os.path.join(REPO, 'Train_MATSC', name), ignore_errors=True)
+    arch = ['--mixer', 'graph', '--norm', 'layer', '--phase_head', 'movement']
+    t1 = run(name, ['--episodes', '8', '--server', '197', '--val_every', '1', '--early_stop', '1',
+                    '--early_stop_min', '4'] + arch)
+    wrong = run(name, ['--episodes', '8', '--server', '197', '--resume', '--mixer', 'graph'])
+    run_dir = os.path.join(REPO, 'Train_MATSC', name)
+    recorded, done = {}, {}
+    if os.path.exists(os.path.join(run_dir, 'config.json')):
+        with open(os.path.join(run_dir, 'config.json')) as f:
+            recorded = json.load(f)
+    if os.path.exists(os.path.join(run_dir, 'done.json')):
+        with open(os.path.join(run_dir, 'done.json')) as f:
+            done = json.load(f)
+    rec_ok = (recorded.get('mixer'), recorded.get('norm'), recorded.get('phase_head')) == ('graph', 'layer', 'movement')
+    stopped = 4 <= done.get('episodes_trained', 99) < 8 and len(rows(name) or []) == done.get('episodes_trained')
+    refused = wrong.returncode != 0 and '--norm' in (wrong.stdout + wrong.stderr)
+    src_ok = True
+    for script in ('eval_arlgos.py', 'diag_junctions.py'):
+        with open(os.path.join(HERE, script), encoding='utf-8') as f:
+            text = f.read()
+        src_ok &= '**arch' in text and "movements=arch['phase_head'] == 'movement'" in text
+    ev = subprocess.run([sys.executable, os.path.join(HERE, 'eval_arlgos.py'), '--run', run_dir, '--n_seeds', '1',
+                         '--sim_seconds', '150', '--server', '198'], cwd=REPO, capture_output=True, text=True)
+    ok = t1.returncode == 0 and rec_ok and stopped and refused and src_ok and ev.returncode == 0
+    detail = '' if ok else 'train {} recorded {} stopped {} ({}) refused {} src {} eval {}{}'.format(
+        t1.returncode, rec_ok, stopped, done, refused, src_ok, ev.returncode,
+        ': ' + (t1.stderr or ev.stderr).strip().splitlines()[-1] if (t1.returncode or ev.returncode) and (t1.stderr or ev.stderr) else '')
+    check('cologne 18. T24 run (graph mixer, LayerNorm, movement head, --early_stop): trains, records, stops '
+          'early at episode {}, refuses another architecture on resume; eval rebuilds it'.format(
+              done.get('episodes_trained')), ok, detail)
+    shutil.rmtree(run_dir, ignore_errors=True)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -430,6 +574,7 @@ def main():
     torch.set_num_threads(1)
     if not args.sumo_only:
         graph_checks(args.net)
+        t24_graph_checks(args.net)
     if not args.graph_only:
         sumo_checks()
     sys.exit(1 if FAILED else 0)

@@ -35,6 +35,27 @@ were hard-wired to the 3-junction corridor made general:
              hypernetworks, trained on the team reward with a Huber loss:
                y = r + gamma * f_s'^-( Q_j^-(s', argmax_a Q_j(s', a)) )
              Monotonic f means the team's best joint action is every junction's own argmax.
+
+T24 (2026-12-06): three architecture options, each behind a flag, defaults unchanged
+(docs/T24.md has the diagnosis behind each):
+
+  mixer='graph'      the hypernetworks read the GNN's own junction embeddings c_j instead of the
+                     raw flattened state (N x 4 numbers). w1_j comes from c_j through ONE small
+                     network shared by all junctions; b1, w2, b2 from the mean of the c_j.
+                       Q_tot = w2(c_bar) . elu( sum_j |w1(c_j)| Q_j + b1(c_bar) ) + b2(c_bar)
+                     Monotonic in every Q_j as before. Its size no longer grows with the number of
+                     lanes: about 6 k parameters instead of 60-180 k (73-85 % of the default model).
+  norm='layer'       LayerNorm on every GNN layer's sum (before the ReLU) and on both hidden layers
+                     of the Q head. Keeps activations bounded when the traffic leaves the states
+                     seen so far (gridlock), the known cure for TD divergence in deep Q-nets.
+  phase_head='movement'
+                     a phase is described by the MOVEMENTS it serves, not the lanes. A movement is
+                     (incoming lane l, turn direction d in {straight, left, right, u-turn, other}),
+                     read from the .net.xml. Its embedding is u_m = relu(W_u h_l + D[d]), and
+                       e_p = sum_m g_{p,m} u_m / sum_m g_{p,m}        (g = 1 for G, 0.5 for g)
+                     Two phases that give green to different turns of the same lane (aliased under
+                     the lane description: 6 pairs on Cologne8, 20 on Monaco) now differ. The
+                     inputs are unchanged: the direction of a turn is map structure, like phase_w.
 """
 import copy
 
@@ -45,6 +66,10 @@ import torch.nn.functional as F
 
 CONVS = ('flow', 'self_nb')
 ALGOS = ('qmix', 'vdn', 'iql')
+MIXERS = ('state', 'graph')            # T24
+NORMS = ('none', 'layer')              # T24
+PHASE_HEADS = ('lane', 'movement')     # T24
+N_DIRS = 5                             # straight, left, right, u-turn, other (env MOVE_DIRS)
 HIDDEN_DIM = 32            # A1's GNN widths
 OUT_DIM = 32
 N_LAYERS = 2
@@ -67,10 +92,16 @@ class ArlgosNet(nn.Module):
     """
 
     def __init__(self, spec, conv='flow', inter=True, agent_id=True, hidden=HIDDEN_DIM, out_dim=OUT_DIM,
-                 n_layers=N_LAYERS, head_hidden=HEAD_HIDDEN):
+                 n_layers=N_LAYERS, head_hidden=HEAD_HIDDEN, norm='none', phase_head='lane'):
         super(ArlgosNet, self).__init__()
         if conv not in CONVS:
             raise ValueError('conv must be one of {}, got {!r}'.format(CONVS, conv))
+        if norm not in NORMS:
+            raise ValueError('norm must be one of {}, got {!r}'.format(NORMS, norm))
+        if phase_head not in PHASE_HEADS:
+            raise ValueError('phase_head must be one of {}, got {!r}'.format(PHASE_HEADS, phase_head))
+        self.norm, self.phase_head = norm, phase_head
+        self.out_dim = out_dim
         self.conv, self.inter, self.agent_id = conv, bool(inter), bool(agent_id)
         self.n_nodes = int(spec['a_nb'].shape[0])
         self.n_agents, self.max_phases = [int(v) for v in spec['phase_mask'].shape]
@@ -99,31 +130,57 @@ class ArlgosNet(nn.Module):
             nn.ModuleList([nn.Linear(dims[i], dims[i + 1], bias=False) for _ in range(len(rels))])
             for i in range(n_layers)])
         head_in = 2 * out_dim + 1 + (self.n_agents if self.agent_id else 0)
-        self.head = nn.Sequential(nn.Linear(head_in, head_hidden), nn.ReLU(),
-                                  nn.Linear(head_hidden, head_hidden), nn.ReLU(),
-                                  nn.Linear(head_hidden, 1))
+        if norm == 'layer':
+            # T24: created after the default layers, so the default's initial weights are untouched
+            self.gnn_norms = nn.ModuleList([nn.LayerNorm(dims[i + 1]) for i in range(n_layers)])
+            self.head = nn.Sequential(nn.Linear(head_in, head_hidden), nn.LayerNorm(head_hidden), nn.ReLU(),
+                                      nn.Linear(head_hidden, head_hidden), nn.LayerNorm(head_hidden), nn.ReLU(),
+                                      nn.Linear(head_hidden, 1))
+        else:
+            self.head = nn.Sequential(nn.Linear(head_in, head_hidden), nn.ReLU(),
+                                      nn.Linear(head_hidden, head_hidden), nn.ReLU(),
+                                      nn.Linear(head_hidden, 1))
+        if phase_head == 'movement':
+            if 'move_node' not in spec:
+                raise ValueError("phase_head='movement' needs env.graph_spec(movements=True)")
+            self.register_buffer('move_node', torch.tensor(spec['move_node'], dtype=torch.long), persistent=False)
+            self.register_buffer('move_dir', torch.tensor(spec['move_dir'], dtype=torch.long), persistent=False)
+            self.register_buffer('move_pool', torch.tensor(row_normalise_last(spec['phase_move_w']),
+                                                           dtype=torch.float32), persistent=False)
+            self.move_lane = nn.Linear(out_dim, out_dim, bias=False)       # W_u
+            self.move_dir_emb = nn.Embedding(N_DIRS, out_dim)               # D[d]
+            nn.init.normal_(self.move_dir_emb.weight, std=0.1)               # same scale as the lane embeddings
 
     def node_embeddings(self, x):
         """(B, N, out_dim): one embedding per incoming lane."""
         h = torch.cat([x, self.static.unsqueeze(0).expand(x.shape[0], -1, -1)], dim=-1)
-        for self_layer, rel_layers in zip(self.self_layers, self.rel_layers):
+        for k, (self_layer, rel_layers) in enumerate(zip(self.self_layers, self.rel_layers)):
             z = self_layer(h)
             for r, layer in enumerate(rel_layers):
                 z = z + torch.matmul(self.rels[r], layer(h))      # mean over that neighbour kind
+            if self.norm == 'layer':
+                z = self.gnn_norms[k](z)
             h = F.relu(z)
         return h
 
-    def forward(self, x, cur):
+    def forward(self, x, cur, return_junction=False):
         h = self.node_embeddings(x)
         b = h.shape[0]
-        e = torch.einsum('jpn,bnd->bjpd', self.phase_pool, h)      # what each phase serves
+        if self.phase_head == 'movement':
+            u = F.relu(self.move_lane(h[:, self.move_node]) + self.move_dir_emb(self.move_dir))   # (B, M, D)
+            e = torch.einsum('jpm,bmd->bjpd', self.move_pool, u)   # what each phase serves, by movement
+        else:
+            e = torch.einsum('jpn,bnd->bjpd', self.phase_pool, h)      # what each phase serves
         c = torch.einsum('jn,bnd->bjd', self.junction_pool, h)     # the whole junction
         showing = F.one_hot(cur, self.max_phases).to(h.dtype).unsqueeze(-1)
         parts = [e, c.unsqueeze(2).expand(-1, -1, self.max_phases, -1), showing]
         if self.agent_id:
             ids = torch.eye(self.n_agents, dtype=h.dtype, device=h.device)
             parts.append(ids.view(1, self.n_agents, 1, self.n_agents).expand(b, -1, self.max_phases, -1))
-        return self.head(torch.cat(parts, dim=-1)).squeeze(-1)
+        q = self.head(torch.cat(parts, dim=-1)).squeeze(-1)
+        if return_junction:
+            return q, c
+        return q
 
     def masked(self, q):
         """q with the padded phases at -inf, so no argmax can pick one."""
@@ -161,6 +218,34 @@ class QMixer(nn.Module):
         hidden = F.elu(torch.bmm(qs.view(b, 1, self.n_agents), w1) + b1)
         w2 = torch.abs(self.hyper_w2(s)).view(b, self.embed, 1)
         b2 = self.hyper_b2(s).view(b, 1, 1)
+        return (torch.bmm(hidden, w2) + b2).view(b)
+
+
+class GraphQMixer(nn.Module):
+    """T24 (--mixer graph): QMIX's mixer with the hypernetworks reading the junction embeddings.
+
+    qs : (B, J) chosen-action values;  c : (B, J, D) junction embeddings from ArlgosNet.
+    w1_j = |f1(c_j)| per junction from one shared network (so the mixer works for any J and its
+    size does not grow with the network); b1, w2, b2 from the mean embedding c_bar. abs() keeps
+    every mixing weight non-negative, so dQ_tot/dQ_j >= 0 as in QMixer.
+    """
+
+    def __init__(self, in_dim=OUT_DIM, embed=MIXER_EMBED, hyper_hidden=32):
+        super(GraphQMixer, self).__init__()
+        self.embed = embed
+        self.hyper_w1 = nn.Sequential(nn.Linear(in_dim, hyper_hidden), nn.ReLU(), nn.Linear(hyper_hidden, embed))
+        self.hyper_b1 = nn.Linear(in_dim, embed)
+        self.hyper_w2 = nn.Sequential(nn.Linear(in_dim, hyper_hidden), nn.ReLU(), nn.Linear(hyper_hidden, embed))
+        self.hyper_b2 = nn.Sequential(nn.Linear(in_dim, embed), nn.ReLU(), nn.Linear(embed, 1))
+
+    def forward(self, qs, c):
+        b = qs.size(0)
+        g = c.mean(dim=1)
+        w1 = torch.abs(self.hyper_w1(c))                                  # (B, J, E)
+        b1 = self.hyper_b1(g).view(b, 1, self.embed)
+        hidden = F.elu(torch.bmm(qs.view(b, 1, -1), w1) + b1)
+        w2 = torch.abs(self.hyper_w2(g)).view(b, self.embed, 1)
+        b2 = self.hyper_b2(g).view(b, 1, 1)
         return (torch.bmm(hidden, w2) + b2).view(b)
 
 
@@ -217,15 +302,22 @@ class ArlgosAgent(object):
     def __init__(self, spec, episodes, seed=0, algo='qmix', conv='flow', inter=True, agent_id=True,
                  lr=5e-4, gamma=0.99, batch_size=32, memory_size=20000, target_update=50,
                  eps_decay=0.82, eps_min=None, pretrain_eps=2, hidden=HEAD_HIDDEN,
-                 mixer_embed=MIXER_EMBED, grad_clip=1.0, bootstrap_timeout=True):
+                 mixer_embed=MIXER_EMBED, grad_clip=1.0, bootstrap_timeout=True, mixer='state', norm='none',
+                 phase_head='lane'):
         if algo not in ALGOS:
             raise ValueError('algo must be one of {}, got {!r}'.format(ALGOS, algo))
+        if mixer not in MIXERS:
+            raise ValueError('mixer must be one of {}, got {!r}'.format(MIXERS, mixer))
+        if mixer == 'graph' and algo != 'qmix':
+            raise ValueError("mixer='graph' is a QMIX mixer; algo is {!r}".format(algo))
+        self.mixer_kind = mixer
         torch.manual_seed(seed)
         self.algo, self.gamma, self.batch_size = algo, float(gamma), int(batch_size)
         self.target_update, self.grad_clip = int(target_update), float(grad_clip)
         self.eps_decay, self.pretrain_eps = float(eps_decay), int(pretrain_eps)
         self.bootstrap_timeout = bool(bootstrap_timeout)
-        self.net = ArlgosNet(spec, conv=conv, inter=inter, agent_id=agent_id, head_hidden=hidden)
+        self.net = ArlgosNet(spec, conv=conv, inter=inter, agent_id=agent_id, head_hidden=hidden, norm=norm,
+                             phase_head=phase_head)
         self.tgt = copy.deepcopy(self.net)
         self.n_agents, self.max_phases, self.n_nodes = self.net.n_agents, self.net.max_phases, self.net.n_nodes
         self.f_dyn = int(spec['f_dyn'])
@@ -233,7 +325,9 @@ class ArlgosAgent(object):
         self.n_phases = spec['phase_mask'].sum(axis=1).astype(np.int64)        # real phases per junction
         params = list(self.net.parameters())
         self.mixer = self.tgt_mixer = None
-        if algo == 'qmix':
+        if algo == 'qmix' and mixer == 'graph':
+            self.mixer = GraphQMixer(in_dim=self.net.out_dim, embed=mixer_embed)
+        elif algo == 'qmix':
             self.mixer = QMixer(self.n_agents, self.n_nodes * self.f_dyn, embed=mixer_embed)
         elif algo == 'vdn':
             self.mixer = VDNMixer()
@@ -287,6 +381,8 @@ class ArlgosAgent(object):
             return 0.0
         idx = self.rng.randint(0, self.memory.size, size=self.batch_size)
         obs, cur, act, rew, obs2, cur2, done = self.memory.sample(idx)
+        if self.mixer_kind == 'graph':
+            return self._learn_graph_mixer(obs, cur, act, rew, obs2, cur2, done)
         q = self.net(obs, cur).gather(2, act.unsqueeze(2)).squeeze(2)                 # (B, J)
         with torch.no_grad():
             best = self.net.masked(self.net(obs2, cur2)).argmax(dim=2, keepdim=True)  # online picks
@@ -299,6 +395,9 @@ class ArlgosAgent(object):
                 y = rew.mean(dim=1) + self.gamma * (1 - done) * self.tgt_mixer(
                     qn, obs2.reshape(obs2.shape[0], -1))
             loss = F.smooth_l1_loss(q_tot, y)
+        return self._step(loss)
+
+    def _step(self, loss):
         self.opt.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(self.params, self.grad_clip)
@@ -307,6 +406,19 @@ class ArlgosAgent(object):
         if self.steps % self.target_update == 0:
             self.sync_targets()
         return float(loss.item())
+
+    def _learn_graph_mixer(self, obs, cur, act, rew, obs2, cur2, done):
+        """learn() for --mixer graph: the same double-Q QMIX target, with the mixers reading the
+        junction embeddings of their own network (online for Q_tot, target for y)."""
+        q_all, c = self.net(obs, cur, return_junction=True)
+        q = q_all.gather(2, act.unsqueeze(2)).squeeze(2)                               # (B, J)
+        with torch.no_grad():
+            best = self.net.masked(self.net(obs2, cur2)).argmax(dim=2, keepdim=True)
+            qn_all, c2 = self.tgt(obs2, cur2, return_junction=True)
+            qn = qn_all.gather(2, best).squeeze(2)
+            y = rew.mean(dim=1) + self.gamma * (1 - done) * self.tgt_mixer(qn, c2)
+        loss = F.smooth_l1_loss(self.mixer(q, c), y)
+        return self._step(loss)
 
     def sync_targets(self):
         self.tgt.load_state_dict(self.net.state_dict())
@@ -350,3 +462,16 @@ class ArlgosAgent(object):
 
     def n_parameters(self):
         return sum(p.numel() for p in self.params)
+
+    def n_parameters_split(self):
+        """T24: (agent network, mixer) parameter counts."""
+        net = sum(p.numel() for p in self.net.parameters())
+        return net, self.n_parameters() - net
+
+
+ARCH_DEFAULTS = {'mixer': 'state', 'norm': 'none', 'phase_head': 'lane'}
+
+
+def arch_kwargs(cfg):
+    """The T24 architecture options of a run, from its config.json (older runs: the defaults)."""
+    return {k: cfg.get(k, v) for k, v in ARCH_DEFAULTS.items()}

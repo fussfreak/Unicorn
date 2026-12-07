@@ -1,0 +1,56 @@
+{
+ "cologne_network_8": {
+  "default": {
+   "learn_ms": 17.84,
+   "act_ms": 0.6,
+   "params": 75138
+  },
+  "graph": {
+   "learn_ms": 15.77,
+   "act_ms": 0.635,
+   "params": 37218
+  },
+  "graph+layer": {
+   "learn_ms": 21.4,
+   "act_ms": 0.694,
+   "params": 37858
+  },
+  "graph+movement": {
+   "learn_ms": 18.87,
+   "act_ms": 0.647,
+   "params": 38402
+  },
+  "graph+layer+movement": {
+   "learn_ms": 26.89,
+   "act_ms": 0.85,
+   "params": 39042
+  }
+ },
+ "grid_network_4_4": {
+  "default": {
+   "learn_ms": 85.12,
+   "act_ms": 1.234,
+   "params": 214914
+  },
+  "graph": {
+   "learn_ms": 99.21,
+   "act_ms": 1.33,
+   "params": 38242
+  },
+  "graph+layer": {
+   "learn_ms": 146.81,
+   "act_ms": 1.34,
+   "params": 38882
+  },
+  "graph+movement": {
+   "learn_ms": 133.09,
+   "act_ms": 1.951,
+   "params": 39426
+  },
+  "graph+layer+movement": {
+   "learn_ms": 203.79,
+   "act_ms": 3.316,
+   "params": 40066
+  }
+ }
+}

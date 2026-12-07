@@ -32,6 +32,7 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.abspath(__file__))
+EARLY_STOP_MARGIN = 0.01       # T24 --early_stop: an improvement counts when it is at least 1 %
 
 
 def parse_args(argv=None):
@@ -52,6 +53,19 @@ def parse_args(argv=None):
     p.add_argument('--lane_weight', default='max', choices=['max', 'mean'],
                    help='how a phase is described per lane: best movement (T14) or average of the '
                         'movements (T15, 2026-11-23); see env/arlgos_env.py')
+    # T24 (2026-12-06) architecture options, defaults = the T14 model (models/Arlgos.py, docs/T24.md)
+    p.add_argument('--mixer', default='state', choices=['state', 'graph'],
+                   help='QMIX hypernetworks read the raw state (default) or the GNN junction embeddings')
+    p.add_argument('--norm', default='none', choices=['none', 'layer'],
+                   help='LayerNorm in the GNN layers and the Q head')
+    p.add_argument('--phase_head', default='lane', choices=['lane', 'movement'],
+                   help='describe a phase by the lanes (default) or the (lane, turn) movements it serves')
+    p.add_argument('--early_stop', type=int, default=0,
+                   help='T24 stopping rule, fixed in advance, validation only: stop when the best '
+                        'validation queue has not improved by at least 1 %% for this many validations '
+                        'in a row (0 = off, train all --episodes)')
+    p.add_argument('--early_stop_min', type=int, default=0,
+                   help='never stop before this many episodes')
     # A1's hyperparameters (rl_training.py defaults + run_A1.ps1)
     p.add_argument('--lr', type=float, default=5e-4)
     p.add_argument('--gamma', type=float, default=0.99)
@@ -135,6 +149,12 @@ def main(argv=None):
             if trained != args.lane_weight:
                 raise SystemExit('{} trained with --lane_weight {}; resume it with the same value, not {}'.format(
                     name, trained, args.lane_weight))
+            with open(cfg_path) as f:
+                saved = json.load(f)
+            for key, default in (('mixer', 'state'), ('norm', 'none'), ('phase_head', 'lane')):
+                if saved.get(key, default) != getattr(args, key):
+                    raise SystemExit('{} trained with --{} {}; resume it with the same value, not {}'.format(
+                        name, key, saved.get(key, default), getattr(args, key)))
     elif os.path.exists(run_dir):
         raise SystemExit('{} exists; pick another --name, or --resume'.format(run_dir))
     reserved = set(SUMO_PARAMS.TEST_SEEDS)
@@ -149,13 +169,14 @@ def main(argv=None):
     env = ArlgosEnv(server_number=server, test=False, reward=args.reward, lane_weight=args.lane_weight)
     if args.sim_seconds:
         env.max_sumo_step = args.sim_seconds
-    spec = env.graph_spec()
+    spec = env.graph_spec(movements=args.phase_head == 'movement')
     agent = ArlgosAgent(spec, episodes=args.episodes, seed=args.seed, algo=args.algo, conv=args.conv,
                         inter=not args.no_inter, agent_id=not args.no_agent_id, lr=args.lr,
                         gamma=args.gamma, batch_size=args.batch_size, memory_size=args.memory_size,
                         target_update=args.target_update, eps_decay=args.eps_decay, eps_min=args.eps_min,
                         pretrain_eps=args.pretrain_eps, hidden=args.hidden, mixer_embed=args.mixer_embed,
-                        bootstrap_timeout=not args.terminal_at_timeout)
+                        bootstrap_timeout=not args.terminal_at_timeout, mixer=args.mixer, norm=args.norm,
+                        phase_head=args.phase_head)
 
     start = 0
     if args.resume:
@@ -175,6 +196,7 @@ def main(argv=None):
                    episode_s=env.max_sumo_step, eps_min_used=agent.eps_min,
                    n_junctions=agent.n_agents, n_nodes=agent.n_nodes, max_phases=agent.max_phases,
                    flow_edges=int(spec['a_down'].sum()), n_parameters=agent.n_parameters(),
+                   n_parameters_net=agent.n_parameters_split()[0], n_parameters_mixer=agent.n_parameters_split()[1],
                    test_seeds=list(SUMO_PARAMS.TEST_SEEDS), machine=machine_info(),
                    sumo_client='libsumo' if os.environ.get('UNICORN_LIBSUMO') == '1' else 'traci',
                    demand=SUMO_PARAMS.DEMAND, fcd=SUMO_PARAMS.FCD)       # T15F: Fenglin's two switches
@@ -190,10 +212,26 @@ def main(argv=None):
                      'rng': {'random': random.getstate(), 'numpy': np.random.get_state(),
                              'torch': torch.get_rng_state()}}, latest)
 
+    # T24 stopping rule: validations since the best last improved by >= 1 %; restored on --resume
+    # from val.csv, which keep_rows_before() has already cut back to the resumed episode
+    stale = {'n': 0, 'ref': float('inf')}
+    if args.early_stop and os.path.exists(val_csv):
+        with open(val_csv, newline='') as f:
+            for r in csv.DictReader(f):
+                v = float(r['val_queue'])
+                if v < stale['ref'] * (1 - EARLY_STOP_MARGIN):
+                    stale.update(n=0, ref=v)
+                else:
+                    stale['n'] += 1
+
     def validate(ep):
         t0 = time.time()
         queues = [run_episode(env, agent, ep, train=False, seed=s)['queue'] for s in args.val_seeds]
         mean = float(np.mean(queues))
+        if mean < stale['ref'] * (1 - EARLY_STOP_MARGIN):
+            stale.update(n=0, ref=mean)
+        else:
+            stale['n'] += 1
         star = ''
         if mean < agent.best_val:
             agent.best_val = mean
@@ -206,11 +244,12 @@ def main(argv=None):
         append_row(val_csv, row)
         print('  [VAL] ep {}  queue {:.4f} over seeds {}{}'.format(ep, mean, args.val_seeds, star), flush=True)
 
-    t_start, walls = time.time(), []
+    t_start, walls, trained_to = time.time(), [], start
     try:
         for ep in range(start, args.episodes):
             out = run_episode(env, agent, ep, train=True)
             agent.end_episode(ep)
+            trained_to = ep + 1
             walls.append(out['seconds'])
             row = {'episode': ep, 'sumo_seed': out['seed'], 'steps': out['steps'],
                    'reward': round(out['reward'], 4), 'queue': round(out['queue'], 4),
@@ -226,11 +265,19 @@ def main(argv=None):
             last = ep == args.episodes - 1
             if args.val_seeds and ep >= args.pretrain_eps and ((ep + 1) % args.val_every == 0 or last):
                 validate(ep)
+            stop_now = (args.early_stop and stale['n'] >= args.early_stop and ep + 1 >= args.early_stop_min
+                        and not last)
+            if stop_now:
+                print('[ARLGOS] early stop at episode {}: no validation gain of 1 % in {} validations'.format(
+                    ep + 1, args.early_stop), flush=True)
+                last = True
             if (ep + 1) % args.save_every == 0 or last:
                 atomic_save(dict(agent.policy_state(), episode=ep),
                             os.path.join(model_dir, 'ckpt_{:04d}.pt'.format(ep + 1)))
             if (ep + 1) % args.latest_every == 0 or last:
                 save_latest(ep + 1)
+            if stop_now:
+                break
             if args.stop_after and ep + 1 >= args.stop_after and not last:
                 save_latest(ep + 1)
                 print('[ARLGOS] stopped after {} episodes (--stop_after)'.format(ep + 1), flush=True)
@@ -241,8 +288,11 @@ def main(argv=None):
         except Exception:
             pass
     with open(os.path.join(run_dir, 'done.json'), 'w') as f:
-        json.dump({'episodes': args.episodes, 'hours': round((time.time() - t_start) / 3600.0, 2),
-                   'best_val_queue': agent.best_val}, f)
+        done = {'episodes': args.episodes, 'hours': round((time.time() - t_start) / 3600.0, 2),
+                'best_val_queue': agent.best_val}
+        if args.early_stop:
+            done['episodes_trained'] = trained_to          # T24: < episodes when the stopping rule fired
+        json.dump(done, f)
     print('[ARLGOS] done: {}'.format(run_dir), flush=True)
 
 

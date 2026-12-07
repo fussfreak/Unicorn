@@ -1,0 +1,74 @@
+{
+ "arterial_network_4_4": {
+  "nodes": 96,
+  "junctions": 16,
+  "max_phases": 5,
+  "arlgos_default": 4678656.0,
+  "arlgos_layer": 4678656.0,
+  "arlgos_movement": 5124096.0,
+  "unicorn_actor": 46240256.0
+ },
+ "grid_network_4_4": {
+  "nodes": 192,
+  "junctions": 16,
+  "max_phases": 8,
+  "arlgos_default": 12331008.0,
+  "arlgos_layer": 12331008.0,
+  "arlgos_movement": 14502912.0,
+  "unicorn_actor": 82632704.0
+ },
+ "grid_network_5_5": {
+  "nodes": 150,
+  "junctions": 25,
+  "max_phases": 5,
+  "arlgos_default": 9268800.0,
+  "arlgos_layer": 9268800.0,
+  "arlgos_movement": 10180800.0,
+  "unicorn_actor": 72250400.0
+ },
+ "cologne_network_8": {
+  "nodes": 33,
+  "junctions": 8,
+  "max_phases": 4,
+  "arlgos_default": 1238176.0,
+  "arlgos_layer": 1238176.0,
+  "arlgos_movement": 1416976.0,
+  "unicorn_actor": 20438016.0
+ },
+ "ingolstadt_network_21": {
+  "nodes": 158,
+  "junctions": 21,
+  "max_phases": 4,
+  "arlgos_default": 8399104.0,
+  "arlgos_layer": 8399104.0,
+  "arlgos_movement": 8772192.0,
+  "unicorn_actor": 52391808.0
+ },
+ "monaco_network_30": {
+  "nodes": 116,
+  "junctions": 28,
+  "max_phases": 6,
+  "arlgos_default": 8645504.0,
+  "arlgos_layer": 8645504.0,
+  "arlgos_movement": 9715712.0,
+  "unicorn_actor": 101762304.0
+ },
+ "shenzhen_network_29": {
+  "nodes": 132,
+  "junctions": 29,
+  "max_phases": 3,
+  "arlgos_default": 6956544.0,
+  "arlgos_layer": 6956544.0,
+  "arlgos_movement": 8176016.0,
+  "unicorn_actor": 61009504.0
+ },
+ "shaoxing_network_7": {
+  "nodes": 85,
+  "junctions": 7,
+  "max_phases": 5,
+  "arlgos_default": 2812640.0,
+  "arlgos_layer": 2812640.0,
+  "arlgos_movement": 2935600.0,
+  "unicorn_actor": 21599200.0
+ }
+}

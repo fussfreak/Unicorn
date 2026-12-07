@@ -71,6 +71,9 @@ F_DYN = 4                  # dynamic features per node (the list above)
 REWARDS = ('halting', 'count')
 LANE_WEIGHTS = ('max', 'mean')
 MEAN_GREEN = 0.5           # lane_weight 'mean': a lane counts as green when at least half served
+# T24: turn direction of a movement, from SUMO's connection 'dir' attribute (s, l, r, t, L, R, ...)
+MOVE_DIRS = {'s': 0, 'l': 1, 'L': 1, 'r': 2, 'R': 2, 't': 3}       # anything else: 4 (other / unknown)
+MOVE_DIR_OTHER = 4
 
 
 def code_weight(ch):
@@ -145,7 +148,7 @@ class ArlgosEnv(MATSC_Env):
         """The SUMO lanes behind one configured incoming lane (Ingolstadt replaces some)."""
         return self.tls_dict[tls_id].replaced_lane_dict.get(lane, [lane])
 
-    def graph_spec(self, max_hops=8, max_len=1500.0):
+    def graph_spec(self, max_hops=8, max_len=1500.0, movements=False):
         """Everything models/Arlgos.py needs to build the graph, as plain numpy arrays.
 
         node_agent (N,)       junction index of every node
@@ -155,6 +158,13 @@ class ArlgosEnv(MATSC_Env):
         phase_w (J, Pmax, N)  lane weights of each phase (0 rows for padded phases)
         phase_mask (J, Pmax)  1 for a real phase
         static (N, 1)         visible length: min(lane length, 50 m) / 50 m
+
+        movements=True (T24, --phase_head movement) adds, with M = movements in the network:
+        move_node (M,)        node (incoming lane) of every movement
+        move_dir (M,)         its turn direction, MOVE_DIRS (4 = other / not found)
+        phase_move_w (J, Pmax, M)  G = 1, g = 0.5, r = 0 of each movement under each phase
+        A movement is one (incoming lane, direction) pair: the lane-to-lane links of one turn
+        (one per target lane) are merged, taking the best of their signal characters.
 
         a_up / a_down come from the network file: from every lane's out-edges, walk forward
         through unsignalised nodes until an incoming edge of another signalised junction (at
@@ -220,10 +230,60 @@ class ArlgosEnv(MATSC_Env):
             for li, lane in enumerate(self.lanes[t]):
                 static[offset + li, 0] = min(self.lane_length(t, lane), DISTANCE) / DISTANCE
             offset += w.shape[1]
-        return {'net': self.net_file_name, 'tls': list(self.rl_tls_list),
+        spec = {'net': self.net_file_name, 'tls': list(self.rl_tls_list),
                 'node_lane': list(self.node_lane), 'node_agent': node_agent,
                 'a_nb': a_nb, 'a_up': a_up, 'a_down': a_down,
                 'phase_w': phase_w, 'phase_mask': phase_mask, 'static': static, 'f_dyn': F_DYN}
+        if movements:
+            spec.update(self.movement_spec(net))
+        return spec
+
+    def movement_dir(self, net, tls_id, in_lane, out_lane):
+        """Turn direction of in_lane -> out_lane from the network's connections (edge to edge;
+        replaced lanes are looked up through their physical lanes)."""
+        def edges(lane):
+            out = []
+            for phys in self.physical_lanes(tls_id, lane):
+                try:
+                    out.append(net.getLane(phys).getEdge())
+                except Exception:
+                    pass
+            return out
+        to_ids = {e.getID() for e in edges(out_lane)}
+        for e in edges(in_lane):
+            for to_edge, conns in e.getOutgoing().items():
+                if to_edge.getID() in to_ids and conns:
+                    return MOVE_DIRS.get(conns[0].getDirection(), MOVE_DIR_OTHER)
+        return MOVE_DIR_OTHER
+
+    def movement_spec(self, net):
+        """T24: the movements of every junction and their weight under every phase."""
+        move_node, move_dir, rows = [], [], []          # rows: (junction, movement index, phase weights)
+        offset = 0
+        for k, t in enumerate(self.rl_tls_list):
+            tls = self.tls_dict[t]
+            lanes = self.lanes[t]
+            index = OrderedDict()                       # (lane index, dir) -> movement index
+            link_move = []
+            for in_lane, out_lane in tls.traffic_movement_list:
+                key = (lanes.index(in_lane), self.movement_dir(net, t, in_lane, out_lane))
+                if key not in index:
+                    index[key] = len(move_node)
+                    move_node.append(offset + key[0])
+                    move_dir.append(key[1])
+                link_move.append(index[key])
+            w = np.zeros((len(tls.valid_phase_list), len(move_node)), dtype=np.float32)
+            for p, code in enumerate(tls.valid_phase_list):
+                for ch, m in zip(code, link_move):
+                    w[p, m] = max(w[p, m], code_weight(ch))
+            rows.append(w)
+            offset += len(lanes)
+        m_count = len(move_node)
+        phase_move_w = np.zeros((self.n_agents, self.max_phases, m_count), dtype=np.float32)
+        for k, w in enumerate(rows):
+            phase_move_w[k, :w.shape[0], :w.shape[1]] = w
+        return {'move_node': np.array(move_node, dtype=np.int64), 'move_dir': np.array(move_dir, dtype=np.int64),
+                'phase_move_w': phase_move_w}
 
     def lane_length(self, tls_id, lane):
         tls = self.tls_dict[tls_id]

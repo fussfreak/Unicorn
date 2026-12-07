@@ -1,0 +1,273 @@
+{
+ "t24p_graph_cologne_network_8_seed1": {
+  "net": "cologne_network_8",
+  "seed": 1,
+  "flags": {
+   "mixer": "graph",
+   "norm": "none",
+   "phase_head": "lane"
+  },
+  "status": {
+   "status": "done",
+   "episodes": 500,
+   "minutes": 59.7
+  },
+  "validated_to": 500,
+  "params": 37218,
+  "params_ctrl": 75138,
+  "params_mixer": 6369,
+  "train_s_per_ep": 6.8146,
+  "train_s_per_ep_ctrl": 5.718,
+  "control": "Train_MATSC/arlgos_cologne_network_8_seed1",
+  "probe": {
+   "best": 0.1988,
+   "best_ep": 499,
+   "last": 0.1988,
+   "worst_after_100": 0.261,
+   "collapse": 1.31,
+   "within5_ep": 299,
+   "curve": {
+    "49": 0.2731,
+    "99": 0.2362,
+    "149": 0.2523,
+    "199": 0.261,
+    "249": 0.2193,
+    "299": 0.2058,
+    "349": 0.2057,
+    "399": 0.2098,
+    "449": 0.2163,
+    "499": 0.1988
+   }
+  },
+  "ctrl": {
+   "best": 0.1982,
+   "best_ep": 249,
+   "last": 0.2267,
+   "worst_after_100": 0.24,
+   "collapse": 1.21,
+   "within5_ep": 249,
+   "curve": {
+    "49": 0.356,
+    "99": 0.2928,
+    "149": 0.24,
+    "199": 0.2082,
+    "249": 0.1982,
+    "299": 0.2071,
+    "349": 0.2244,
+    "399": 0.2058,
+    "449": 0.2053,
+    "499": 0.2267
+   }
+  },
+  "probe_all_val": {
+   "49": 0.2731,
+   "99": 0.2362,
+   "149": 0.2523,
+   "199": 0.261,
+   "249": 0.2193,
+   "299": 0.2058,
+   "349": 0.2057,
+   "399": 0.2098,
+   "449": 0.2163,
+   "499": 0.1988
+  }
+ },
+ "t24p_graphln_grid_network_4_4_seed3": {
+  "net": "grid_network_4_4",
+  "seed": 3,
+  "flags": {
+   "mixer": "graph",
+   "norm": "layer",
+   "phase_head": "lane"
+  },
+  "status": {
+   "status": "capped",
+   "episodes": 128,
+   "minutes": 125.3
+  },
+  "validated_to": 125,
+  "params": 38882,
+  "params_ctrl": 214914,
+  "params_mixer": 6369,
+  "train_s_per_ep": 52.181599999999996,
+  "train_s_per_ep_ctrl": null,
+  "control": "results/h2h/runs/arlgos_labpc_grid_network_4_4_seed3",
+  "probe": {
+   "best": 0.14,
+   "best_ep": 99,
+   "last": 0.14,
+   "worst_after_100": null,
+   "collapse": null,
+   "within5_ep": 99,
+   "curve": {
+    "49": 0.1681,
+    "99": 0.14
+   }
+  },
+  "ctrl": {
+   "best": 0.1468,
+   "best_ep": 49,
+   "last": 2.2877,
+   "worst_after_100": null,
+   "collapse": null,
+   "within5_ep": 49,
+   "curve": {
+    "49": 0.1468,
+    "99": 2.2877
+   }
+  },
+  "probe_all_val": {
+   "24": 0.2959,
+   "49": 0.1681,
+   "74": 0.177,
+   "99": 0.14,
+   "124": 0.1063
+  }
+ },
+ "t24p_graphmove_cologne_network_8_seed1": {
+  "net": "cologne_network_8",
+  "seed": 1,
+  "flags": {
+   "mixer": "graph",
+   "norm": "none",
+   "phase_head": "movement"
+  },
+  "status": {
+   "status": "done",
+   "episodes": 500,
+   "minutes": 53
+  },
+  "validated_to": 500,
+  "params": 38402,
+  "params_ctrl": 75138,
+  "params_mixer": 6369,
+  "train_s_per_ep": 6.1096,
+  "train_s_per_ep_ctrl": 5.718,
+  "control": "Train_MATSC/arlgos_cologne_network_8_seed1",
+  "probe": {
+   "best": 0.1708,
+   "best_ep": 149,
+   "last": 0.2177,
+   "worst_after_100": 0.2177,
+   "collapse": 1.27,
+   "within5_ep": 149,
+   "curve": {
+    "49": 0.2063,
+    "99": 0.1819,
+    "149": 0.1708,
+    "199": 0.1937,
+    "249": 0.2005,
+    "299": 0.1844,
+    "349": 0.1727,
+    "399": 0.1904,
+    "449": 0.1826,
+    "499": 0.2177
+   }
+  },
+  "ctrl": {
+   "best": 0.1982,
+   "best_ep": 249,
+   "last": 0.2267,
+   "worst_after_100": 0.24,
+   "collapse": 1.21,
+   "within5_ep": 249,
+   "curve": {
+    "49": 0.356,
+    "99": 0.2928,
+    "149": 0.24,
+    "199": 0.2082,
+    "249": 0.1982,
+    "299": 0.2071,
+    "349": 0.2244,
+    "399": 0.2058,
+    "449": 0.2053,
+    "499": 0.2267
+   }
+  },
+  "probe_all_val": {
+   "49": 0.2063,
+   "99": 0.1819,
+   "149": 0.1708,
+   "199": 0.1937,
+   "249": 0.2005,
+   "299": 0.1844,
+   "349": 0.1727,
+   "399": 0.1904,
+   "449": 0.1826,
+   "499": 0.2177
+  }
+ },
+ "t24p_graphlnmove_cologne_network_8_seed1": {
+  "net": "cologne_network_8",
+  "seed": 1,
+  "flags": {
+   "mixer": "graph",
+   "norm": "layer",
+   "phase_head": "movement"
+  },
+  "status": {
+   "status": "done",
+   "episodes": 500,
+   "minutes": 62.7
+  },
+  "validated_to": 500,
+  "params": 39042,
+  "params_ctrl": 75138,
+  "params_mixer": 6369,
+  "train_s_per_ep": 7.2686,
+  "train_s_per_ep_ctrl": 5.718,
+  "control": "Train_MATSC/arlgos_cologne_network_8_seed1",
+  "probe": {
+   "best": 0.1815,
+   "best_ep": 349,
+   "last": 0.1834,
+   "worst_after_100": 0.2077,
+   "collapse": 1.14,
+   "within5_ep": 99,
+   "curve": {
+    "49": 0.1949,
+    "99": 0.1831,
+    "149": 0.1968,
+    "199": 0.1859,
+    "249": 0.1905,
+    "299": 0.1905,
+    "349": 0.1815,
+    "399": 0.2077,
+    "449": 0.1919,
+    "499": 0.1834
+   }
+  },
+  "ctrl": {
+   "best": 0.1982,
+   "best_ep": 249,
+   "last": 0.2267,
+   "worst_after_100": 0.24,
+   "collapse": 1.21,
+   "within5_ep": 249,
+   "curve": {
+    "49": 0.356,
+    "99": 0.2928,
+    "149": 0.24,
+    "199": 0.2082,
+    "249": 0.1982,
+    "299": 0.2071,
+    "349": 0.2244,
+    "399": 0.2058,
+    "449": 0.2053,
+    "499": 0.2267
+   }
+  },
+  "probe_all_val": {
+   "49": 0.1949,
+   "99": 0.1831,
+   "149": 0.1968,
+   "199": 0.1859,
+   "249": 0.1905,
+   "299": 0.1905,
+   "349": 0.1815,
+   "399": 0.2077,
+   "449": 0.1919,
+   "499": 0.1834
+  }
+ }
+}

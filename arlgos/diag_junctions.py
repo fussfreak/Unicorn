@@ -234,7 +234,7 @@ def replay(args):
     from common import machine_info, use_env_sumo
     from env.arlgos_env import ArlgosEnv, DISTANCE, TIME_CAP, TIME_NORM
     from env.sumo_api import traci
-    from models.Arlgos import ArlgosAgent
+    from models.Arlgos import ArlgosAgent, arch_kwargs
     use_env_sumo()
     torch.set_num_threads(1)
     seeds = list(args.seeds)
@@ -255,9 +255,11 @@ def replay(args):
                 self.recorder.second()
 
     env = DiagEnv.from_run_config(cfg, args.server, test=False)
-    spec = env.graph_spec()
+    arch = arch_kwargs(cfg)                                     # T24 options; older runs: defaults
+    spec = env.graph_spec(movements=arch['phase_head'] == 'movement')
     agent = ArlgosAgent(spec, episodes=1, seed=0, algo=cfg['algo'], conv=cfg['conv'], inter=not cfg['no_inter'],
-                        agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'], mixer_embed=cfg['mixer_embed'])
+                        agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'], mixer_embed=cfg['mixer_embed'],
+                        **arch)
     ckpt = torch.load(os.path.join(run, 'model', args.checkpoint), map_location='cpu')
     agent.load_policy(ckpt)
     tls_list = list(env.rl_tls_list)

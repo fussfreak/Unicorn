@@ -1,0 +1,58 @@
+{
+ "arterial_network_4_4": {
+  "max_movements": 12,
+  "junctions": 16,
+  "actor": 1073865,
+  "critic": 1374281,
+  "total": 2448146
+ },
+ "grid_network_4_4": {
+  "max_movements": 36,
+  "junctions": 16,
+  "actor": 1231113,
+  "critic": 1540745,
+  "total": 2771858
+ },
+ "grid_network_5_5": {
+  "max_movements": 12,
+  "junctions": 25,
+  "actor": 1073865,
+  "critic": 1374281,
+  "total": 2448146
+ },
+ "cologne_network_8": {
+  "max_movements": 18,
+  "junctions": 8,
+  "actor": 1113177,
+  "critic": 1415897,
+  "total": 2529074
+ },
+ "ingolstadt_network_21": {
+  "max_movements": 15,
+  "junctions": 21,
+  "actor": 1093521,
+  "critic": 1395089,
+  "total": 2488610
+ },
+ "monaco_network_30": {
+  "max_movements": 22,
+  "junctions": 28,
+  "actor": 1139385,
+  "critic": 1443641,
+  "total": 2583026
+ },
+ "shenzhen_network_29": {
+  "max_movements": 20,
+  "junctions": 29,
+  "actor": 1126281,
+  "critic": 1429769,
+  "total": 2556050
+ },
+ "shaoxing_network_7": {
+  "max_movements": 20,
+  "junctions": 7,
+  "actor": 1126281,
+  "critic": 1429769,
+  "total": 2556050
+ }
+}

@@ -56,6 +56,32 @@ T24 (2026-12-06): three architecture options, each behind a flag, defaults uncha
                      Two phases that give green to different turns of the same lane (aliased under
                      the lane description: 6 pairs on Cologne8, 20 on Monaco) now differ. The
                      inputs are unchanged: the direction of a turn is map structure, like phase_w.
+
+T24 round 2 (2026-12-09): two stabilisers of the LEARNING, not the architecture, each behind a
+flag, defaults unchanged (no extra parameters in the deployed model):
+
+  target_tau > 0     soft (Polyak) target update after every gradient step,
+                       theta^- <- (1 - tau) theta^- + tau theta
+                     instead of copying theta into theta^- every target_update steps. With the
+                     default hard copy every 50 steps the target is never more than 50 steps old,
+                     so y chases Q almost step for step (close to online Q-learning, which can
+                     diverge with function approximation). tau = 0.0025 makes the target an
+                     average over about 1 / tau = 400 steps.
+  ema > 0            the DEPLOYED policy is an exponential moving average of the online weights,
+                       theta_bar <- (1 - ema) theta_bar + ema theta     (after every gradient step)
+                     Training still acts with theta (epsilon-greedy); validation, the saved
+                     checkpoints and so the test use theta_bar. Averaging the iterates removes the
+                     step-to-step churn of the greedy policy (validation jumping between
+                     checkpoints), the classical Polyak-Ruppert remedy for SGD noise.
+
+T24 round 3 (2026-12-11): credit assignment, behind a flag, default unchanged (no parameters):
+
+  local_td > 0       QMIX/VDN learn Q_tot from the MEAN reward of all J junctions, so one junction's
+                     own effect is about 1/J of its target (J = 16-30 on the losing networks). Add
+                     each junction's own TD error on its own reward (the IQL loss on the same heads):
+                       L = L_mix + local_td * mean_j Huber(Q_j(s, a_j), r_j + gamma Q_j^-(s', a_j*))
+                     with a_j* = argmax of the online Q_j (double Q, as for L_mix). The same reward
+                     values and the same model; only the training target gains a per-junction term.
 """
 import copy
 
@@ -303,7 +329,13 @@ class ArlgosAgent(object):
                  lr=5e-4, gamma=0.99, batch_size=32, memory_size=20000, target_update=50,
                  eps_decay=0.82, eps_min=None, pretrain_eps=2, hidden=HEAD_HIDDEN,
                  mixer_embed=MIXER_EMBED, grad_clip=1.0, bootstrap_timeout=True, mixer='state', norm='none',
-                 phase_head='lane'):
+                 phase_head='lane', target_tau=0.0, ema=0.0, local_td=0.0):
+        if not (0.0 <= float(target_tau) < 1.0 and 0.0 <= float(ema) < 1.0):
+            raise ValueError('target_tau and ema must be in [0, 1), got {} and {}'.format(target_tau, ema))
+        if float(local_td) < 0.0 or (float(local_td) > 0.0 and algo == 'iql'):
+            raise ValueError('local_td must be >= 0 and needs a mixer (qmix or vdn); got {} with {}'.format(
+                local_td, algo))
+        self.local_td = float(local_td)
         if algo not in ALGOS:
             raise ValueError('algo must be one of {}, got {!r}'.format(ALGOS, algo))
         if mixer not in MIXERS:
@@ -337,6 +369,14 @@ class ArlgosAgent(object):
         for p in list(self.tgt.parameters()) + (list(self.tgt_mixer.parameters()) if self.tgt_mixer else []):
             p.requires_grad_(False)
         self.params = params
+        self.target_tau, self.ema = float(target_tau), float(ema)
+        # T24 round 2: the averaged policy (a copy; deepcopy draws no random numbers, so the default
+        # run is unchanged when ema = 0 because nothing is created)
+        self.ema_net = None
+        if self.ema > 0:
+            self.ema_net = copy.deepcopy(self.net)
+            for p in self.ema_net.parameters():
+                p.requires_grad_(False)
         self.opt = torch.optim.Adam(params, lr=lr)
         self.sched = torch.optim.lr_scheduler.CosineAnnealingLR(self.opt, T_max=int(episodes), eta_min=1e-5)
         self.memory = Replay(memory_size, self.n_nodes, self.f_dyn, self.n_agents)
@@ -356,19 +396,25 @@ class ArlgosAgent(object):
         return 1.0 - (1.0 - A1_TEAM_EXPLORE) ** (1.0 / n_agents)
 
     # -- acting ------------------------------------------------------------------------
-    def q_values(self, obs, cur):
-        with torch.no_grad():
-            q = self.net(torch.from_numpy(obs).unsqueeze(0), torch.from_numpy(cur).unsqueeze(0))
-            return self.net.masked(q)[0]
+    def policy_net(self):
+        """The network that is validated, saved and tested: the average with --ema, else the online one."""
+        return self.ema_net if self.ema_net is not None else self.net
 
-    def greedy(self, obs, cur):
-        return self.q_values(obs, cur).argmax(dim=-1).numpy().astype(np.int64)
+    def q_values(self, obs, cur, net=None):
+        net = self.policy_net() if net is None else net
+        with torch.no_grad():
+            q = net(torch.from_numpy(obs).unsqueeze(0), torch.from_numpy(cur).unsqueeze(0))
+            return net.masked(q)[0]
+
+    def greedy(self, obs, cur, net=None):
+        """Greedy actions of the deployed policy (validation and test), or of `net`."""
+        return self.q_values(obs, cur, net).argmax(dim=-1).numpy().astype(np.int64)
 
     def act(self, obs, cur, episode):
         """Per-junction epsilon-greedy over that junction's real phases (A1: select_action).
-        The first pretrain_eps episodes are fully random."""
+        The first pretrain_eps episodes are fully random. Always the online network."""
         random_all = episode < self.pretrain_eps
-        actions = np.zeros(self.n_agents, dtype=np.int64) if random_all else self.greedy(obs, cur)
+        actions = np.zeros(self.n_agents, dtype=np.int64) if random_all else self.greedy(obs, cur, self.net)
         for j in range(self.n_agents):
             if random_all or self.rng.random_sample() < self.epsilon:
                 actions[j] = self.rng.randint(self.n_phases[j])
@@ -395,7 +441,13 @@ class ArlgosAgent(object):
                 y = rew.mean(dim=1) + self.gamma * (1 - done) * self.tgt_mixer(
                     qn, obs2.reshape(obs2.shape[0], -1))
             loss = F.smooth_l1_loss(q_tot, y)
+            if self.local_td > 0:
+                loss = loss + self.local_td * self._local_loss(q, qn, rew, done)
         return self._step(loss)
+
+    def _local_loss(self, q, qn, rew, done):
+        """T24 round 3: every junction's own TD loss on its own reward (the IQL loss)."""
+        return F.smooth_l1_loss(q, rew + self.gamma * qn * (1 - done).unsqueeze(1))
 
     def _step(self, loss):
         self.opt.zero_grad()
@@ -403,9 +455,22 @@ class ArlgosAgent(object):
         nn.utils.clip_grad_norm_(self.params, self.grad_clip)
         self.opt.step()
         self.steps += 1
-        if self.steps % self.target_update == 0:
+        if self.target_tau > 0:
+            self._polyak(self.tgt, self.net, self.target_tau)
+            if self.tgt_mixer is not None:
+                self._polyak(self.tgt_mixer, self.mixer, self.target_tau)
+        elif self.steps % self.target_update == 0:
             self.sync_targets()
+        if self.ema_net is not None:
+            self._polyak(self.ema_net, self.net, self.ema)
         return float(loss.item())
+
+    @staticmethod
+    def _polyak(avg, src, tau):
+        """avg <- (1 - tau) avg + tau src, parameter by parameter (T24 round 2)."""
+        with torch.no_grad():
+            for pa, ps in zip(avg.parameters(), src.parameters()):
+                pa.mul_(1.0 - tau).add_(ps, alpha=tau)
 
     def _learn_graph_mixer(self, obs, cur, act, rew, obs2, cur2, done):
         """learn() for --mixer graph: the same double-Q QMIX target, with the mixers reading the
@@ -418,6 +483,8 @@ class ArlgosAgent(object):
             qn = qn_all.gather(2, best).squeeze(2)
             y = rew.mean(dim=1) + self.gamma * (1 - done) * self.tgt_mixer(qn, c2)
         loss = F.smooth_l1_loss(self.mixer(q, c), y)
+        if self.local_td > 0:
+            loss = loss + self.local_td * self._local_loss(q, qn, rew, done)
         return self._step(loss)
 
     def sync_targets(self):
@@ -432,8 +499,9 @@ class ArlgosAgent(object):
 
     # -- saving ------------------------------------------------------------------------
     def policy_state(self):
-        """What evaluation needs."""
-        return {'net': self.net.state_dict(),
+        """What evaluation needs. With --ema, 'net' is the averaged network: the one validated,
+        so eval_arlgos.py tests exactly what was chosen on validation, with no change there."""
+        return {'net': self.policy_net().state_dict(),
                 'mixer': self.mixer.state_dict() if self.mixer is not None else None}
 
     def load_policy(self, state):
@@ -443,14 +511,24 @@ class ArlgosAgent(object):
 
     def full_state(self):
         """Everything needed to continue training exactly where it stopped."""
-        return {'policy': self.policy_state(), 'tgt': self.tgt.state_dict(),
-                'tgt_mixer': self.tgt_mixer.state_dict() if self.tgt_mixer is not None else None,
-                'opt': self.opt.state_dict(), 'sched': self.sched.state_dict(),
-                'epsilon': self.epsilon, 'steps': self.steps, 'best_val': self.best_val,
-                'rng': self.rng.get_state(), 'memory': self.memory.state()}
+        s = {'policy': self.policy_state(), 'tgt': self.tgt.state_dict(),
+             'tgt_mixer': self.tgt_mixer.state_dict() if self.tgt_mixer is not None else None,
+             'opt': self.opt.state_dict(), 'sched': self.sched.state_dict(),
+             'epsilon': self.epsilon, 'steps': self.steps, 'best_val': self.best_val,
+             'rng': self.rng.get_state(), 'memory': self.memory.state()}
+        if self.ema_net is not None:          # policy['net'] is the average; keep the online one too
+            s['online_net'] = self.net.state_dict()
+        return s
 
     def load_full(self, state):
         self.load_policy(state['policy'])
+        if self.ema_net is not None:
+            if 'online_net' not in state:
+                raise ValueError('this state was saved without --ema; resume it without --ema')
+            self.ema_net.load_state_dict(state['policy']['net'])
+            self.net.load_state_dict(state['online_net'])
+        elif 'online_net' in state:
+            raise ValueError('this state was saved with --ema; resume it with the same --ema')
         self.tgt.load_state_dict(state['tgt'])
         if self.tgt_mixer is not None:
             self.tgt_mixer.load_state_dict(state['tgt_mixer'])

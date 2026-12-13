@@ -27,6 +27,11 @@
 #    .\arlgos\run_arlgos.ps1 -Net cologne_network_8 -Episodes 3 -SimSeconds 300 -Prefix smoke   # pipeline check
 #    .\arlgos\run_arlgos.ps1 -Net cologne_network_8 -Stop                # end this network's runs
 #  -Python: an env with libsumo (unicorn_libsumo) is about 2.5x faster than traci (unicorn).
+#  -ServerBase B (T24, 2026-12-07): seed k trains as server B+k and tests as server B+100+k. A run's
+#    SUMO files (maps\<net>\<net>_<server>.sumocfg, trip_<server>.xml, statistic_<server>.xml) are
+#    named by its server number, which is 100+k (training) and 300+k (test) by default, so two
+#    variants of the SAME network running at once must use different -ServerBase values, e.g. 400
+#    and 500. Default 0 = the old numbers.
 # =============================================================================
 param(
     [string]$Net = "cologne_network_8",
@@ -40,7 +45,8 @@ param(
     [switch]$NoTest,
     [switch]$NoWindow,
     [switch]$Stop,
-    [ValidateSet('published', 'heldout')][string]$Demand = 'published'
+    [ValidateSet('published', 'heldout')][string]$Demand = 'published',
+    [int]$ServerBase = 0
 )
 $ErrorActionPreference = 'Stop'
 # T15F: -Demand heldout trains and tests on held-out traffic days (Fenglin only; see
@@ -90,6 +96,7 @@ function Start-Training($s) {
     $n = Name $s
     $a = @("-u", "driver_arlgos.py", "--net", $Net, "--seed", $s, "--episodes", $Episodes, "--name", $n) + $Extra
     if ($SimSeconds -gt 0) { $a += @("--sim_seconds", $SimSeconds) }
+    if ($ServerBase -gt 0) { $a += @("--server", ($ServerBase + $s)) }
     $latest = Join-Path (RunDir $s) "model\latest.pt"
     if (Test-Path $latest) { $a += "--resume" }
     elseif (Test-Path (RunDir $s)) {                                                 # stopped before its first save
@@ -146,6 +153,7 @@ try {
             if (Tested $s) { continue }
             Say "test $(Name $s)"
             $t = @("-u", "arlgos\eval_arlgos.py", "--run", (RunDir $s))
+            if ($ServerBase -gt 0) { $t += @("--server", ($ServerBase + 100 + $s)) }
             if ($SimSeconds -gt 0) { $t += @("--sim_seconds", $SimSeconds, "--n_seeds", 2) }     # pipeline check
             # Windows PowerShell 5.1 (the detached launch) turns any stderr line of a native command into a
             # terminating error under 'Stop' when it is redirected with 2>&1 (checked 2026-11-22); the exit

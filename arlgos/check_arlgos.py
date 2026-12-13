@@ -44,6 +44,20 @@ T24 architecture options (2026-12-06; --mixer graph, --norm layer, --phase_head 
   18. SUMO: a run with all three options and --early_stop trains, records them, stops early, refuses
       a resume with another architecture; eval_arlgos.py and diag_junctions.py rebuild the model
       from config.json.
+T24 round 2 (2026-12-09; --target_tau, --ema: stabilisers of the learning):
+  19. graph, per network: naming the defaults (target_tau 0, ema 0) builds the same weights AND gives
+      the same weights after 6 gradient steps on the same batches; the soft target is exactly
+      (1 - tau) old + tau new; --ema acts with the online network but validates, saves and tests the
+      average, which is exactly the Polyak average; a full state round-trips both networks; a resume
+      that mixes --ema and no --ema and bad rates are refused.
+  20. SUMO: a --target_tau --ema --val_online run trains, records both rates and the online
+      validation column, and a stop + resume gives the same
+      train.csv as an uninterrupted run; a resume without --ema is refused; eval_arlgos.py tests it.
+T24 round 3 (2026-12-11; --local_td: per-junction TD loss next to the QMIX loss):
+  21. graph, per network: naming local_td 0 gives the same weights after learning; with local_td > 0
+      the loss is exactly L_mix + local_td x the per-junction (IQL) Huber loss of the same batch, for
+      the state and the graph mixer; negative values and iql + local_td are refused. SUMO: a
+      --local_td run trains, records it, refuses a resume without it; eval_arlgos.py tests it.
 Exits 1 if any check fails.
 """
 import argparse
@@ -340,6 +354,167 @@ def t24_graph_checks(net):
               alias_lane, alias_move), not problems, '; '.join(problems))
 
 
+def t24r2_graph_checks(net):
+    """19. T24 round 2: --target_tau and --ema (models/Arlgos.py), no simulation."""
+    import numpy as np
+    import torch
+    from env.arlgos_env import ArlgosEnv
+    from models.Arlgos import ArlgosAgent
+
+    tag = net.split('_network')[0]
+    env = ArlgosEnv(server_number=181, test=False)
+    spec = env.graph_spec()
+    problems = []
+    rng = np.random.RandomState(0)
+    n_phases = spec['phase_mask'].sum(axis=1).astype(np.int64)
+
+    def fill(agent, n=40):
+        for _ in range(n):
+            obs = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            obs2 = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            cur = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            act = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            agent.memory.add(obs, cur, act, -rng.rand(agent.n_agents).astype(np.float32), obs2, cur, False)
+
+    def flat(m):
+        return torch.cat([p.detach().reshape(-1) for p in m.parameters()])
+
+    # defaults named = default, also after learning (the default path is untouched)
+    a = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, target_update=3)
+    b = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, target_update=3, target_tau=0.0, ema=0.0)
+    rng = np.random.RandomState(0)
+    fill(a)
+    rng = np.random.RandomState(0)
+    fill(b)
+    for _ in range(6):
+        a.learn(5)
+        b.learn(5)
+    same = torch.equal(flat(a.net), flat(b.net)) and torch.equal(flat(a.tgt), flat(b.tgt)) and b.ema_net is None
+    if not same:
+        problems.append('defaults named differ after learning')
+
+    # soft target: exactly (1 - tau) old + tau new, for the agent net and the mixer
+    tau = 0.25
+    c = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, target_tau=tau, target_update=1)
+    rng = np.random.RandomState(1)
+    fill(c)
+    c.learn(5)
+    t_old, m_old = flat(c.tgt).clone(), flat(c.tgt_mixer).clone()
+    c.learn(5)
+    want_t = (1 - tau) * t_old + tau * flat(c.net)
+    want_m = (1 - tau) * m_old + tau * flat(c.mixer)
+    if not (torch.allclose(flat(c.tgt), want_t, atol=1e-6) and torch.allclose(flat(c.tgt_mixer), want_m, atol=1e-6)
+            and not torch.equal(flat(c.tgt), flat(c.net))):
+        problems.append('soft target is not the Polyak average')
+
+    # ema: acts online, deploys the average
+    e = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, ema=0.5)
+    rng = np.random.RandomState(2)
+    fill(e)
+    for _ in range(3):
+        before = flat(e.ema_net).clone()
+        e.learn(5)
+    want = 0.5 * before + 0.5 * flat(e.net)
+    obs = rng.rand(e.n_nodes, e.f_dyn).astype(np.float32)
+    cur = np.zeros(e.n_agents, dtype=np.int64)
+    ok_avg = torch.allclose(flat(e.ema_net), want, atol=1e-6) and not torch.equal(flat(e.ema_net), flat(e.net))
+    ok_deploy = all(torch.equal(e.policy_state()['net'][k], e.ema_net.state_dict()[k]) for k in e.ema_net.state_dict())
+    ok_q = torch.equal(e.q_values(obs, cur), e.q_values(obs, cur, e.ema_net)) and not torch.equal(
+        e.q_values(obs, cur), e.q_values(obs, cur, e.net))
+    e.epsilon = 0.0
+    ok_act = np.array_equal(e.act(obs, cur, 5), e.greedy(obs, cur, e.net))
+    if not (ok_avg and ok_deploy and ok_q and ok_act):
+        problems.append('ema: average {} deployed {} greedy {} acts online {}'.format(ok_avg, ok_deploy, ok_q, ok_act))
+
+    # full state round trip, and refusals
+    f = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, ema=0.5)
+    f.load_full(e.full_state())
+    ok_rt = torch.equal(flat(f.net), flat(e.net)) and torch.equal(flat(f.ema_net), flat(e.ema_net))
+    refused = 0
+    for src, dst in ((e.full_state(), ArlgosAgent(spec, episodes=10, seed=0)),
+                     (a.full_state(), ArlgosAgent(spec, episodes=10, seed=0, ema=0.5))):
+        try:
+            dst.load_full(src)
+        except ValueError:
+            refused += 1
+    for kw in (dict(target_tau=1.0), dict(ema=-0.1)):
+        try:
+            ArlgosAgent(spec, episodes=10, seed=0, **kw)
+        except ValueError:
+            refused += 1
+    if not ok_rt or refused != 4:
+        problems.append('round trip {} refused {}/4'.format(ok_rt, refused))
+    check('{} 19. T24 round 2: defaults unchanged after learning; soft target and EMA are exact Polyak '
+          'averages; EMA acts online and deploys the average; state round-trips'.format(tag),
+          not problems, '; '.join(problems))
+
+
+def t24r3_graph_checks(net):
+    """21. T24 round 3: --local_td (models/Arlgos.py), no simulation."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    from env.arlgos_env import ArlgosEnv
+    from models.Arlgos import ArlgosAgent
+
+    tag = net.split('_network')[0]
+    env = ArlgosEnv(server_number=181, test=False)
+    spec = env.graph_spec()
+    problems = []
+    n_phases = spec['phase_mask'].sum(axis=1).astype(np.int64)
+
+    def fill(agent, seed, n=40):
+        rng = np.random.RandomState(seed)
+        for _ in range(n):
+            obs = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            obs2 = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            cur = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            act = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            agent.memory.add(obs, cur, act, -rng.rand(agent.n_agents).astype(np.float32), obs2, cur, bool(rng.rand() < 0.1))
+
+    def flat(m):
+        return torch.cat([p.detach().reshape(-1) for p in m.parameters()])
+
+    a = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, target_update=3)
+    b = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, target_update=3, local_td=0.0)
+    fill(a, 0)
+    fill(b, 0)
+    for _ in range(6):
+        a.learn(5)
+        b.learn(5)
+    if not (torch.equal(flat(a.net), flat(b.net)) and torch.equal(flat(a.mixer), flat(b.mixer))):
+        problems.append('local_td 0 differs after learning')
+
+    lam = 0.7
+    for mixer in ('state', 'graph'):
+        g = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, mixer=mixer, local_td=lam)
+        h = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, mixer=mixer)
+        fill(g, 3)
+        fill(h, 3)
+        r = np.random.RandomState()
+        r.set_state(g.rng.get_state())
+        idx = r.randint(0, g.memory.size, size=g.batch_size)        # the batch learn() will draw
+        obs, cur, act, rew, obs2, cur2, done = g.memory.sample(idx)
+        with torch.no_grad():
+            q = g.net(obs, cur).gather(2, act.unsqueeze(2)).squeeze(2)
+            best = g.net.masked(g.net(obs2, cur2)).argmax(dim=2, keepdim=True)
+            qn = g.tgt(obs2, cur2).gather(2, best).squeeze(2)
+            local = float(F.smooth_l1_loss(q, rew + g.gamma * qn * (1 - done).unsqueeze(1)))
+        lg, lh = g.learn(5), h.learn(5)
+        if not (abs(lg - lh - lam * local) < 1e-5 and local > 0):
+            problems.append('{} mixer: loss {:.6f} != {:.6f} + {} x {:.6f}'.format(mixer, lg, lh, lam, local))
+    refused = 0
+    for kw in (dict(local_td=-0.1), dict(algo='iql', local_td=0.5)):
+        try:
+            ArlgosAgent(spec, episodes=10, seed=0, **kw)
+        except ValueError:
+            refused += 1
+    if refused != 2:
+        problems.append('refused {}/2'.format(refused))
+    check('{} 21. T24 round 3: local_td 0 = default after learning; loss = L_mix + local_td x per-junction TD '
+          'loss (state and graph mixer); bad values refused'.format(tag), not problems, '; '.join(problems))
+
+
 def sumo_checks():
     import numpy as np
     from env.arlgos_env import ArlgosEnv, DISTANCE, COUNT_NORM, REWARD_SCALE
@@ -547,6 +722,67 @@ def sumo_checks():
               done.get('episodes_trained')), ok, detail)
     shutil.rmtree(run_dir, ignore_errors=True)
 
+    # 20. T24 round 2: --target_tau --ema end to end, stop + resume = uninterrupted
+    stab = ['--target_tau', '0.01', '--ema', '0.01', '--val_online']
+    for name in ('_check_r2_full', '_check_r2_part'):
+        shutil.rmtree(os.path.join(REPO, 'Train_MATSC', name), ignore_errors=True)
+    f1 = run('_check_r2_full', ['--episodes', '4', '--server', '182'] + stab)
+    p1 = run('_check_r2_part', ['--episodes', '4', '--server', '183', '--stop_after', '2'] + stab)
+    bad = run('_check_r2_part', ['--episodes', '4', '--server', '183', '--resume', '--target_tau', '0.01'])
+    p2 = run('_check_r2_part', ['--episodes', '4', '--server', '183', '--resume'] + stab)
+    full, part = rows('_check_r2_full'), rows('_check_r2_part')
+    run_dir = os.path.join(REPO, 'Train_MATSC', '_check_r2_full')
+    recorded = {}
+    if os.path.exists(os.path.join(run_dir, 'config.json')):
+        with open(os.path.join(run_dir, 'config.json')) as f:
+            recorded = json.load(f)
+    ev = subprocess.run([sys.executable, os.path.join(HERE, 'eval_arlgos.py'), '--run', run_dir, '--n_seeds', '1',
+                         '--sim_seconds', '150', '--server', '184'], cwd=REPO, capture_output=True, text=True)
+    refused = bad.returncode != 0 and '--ema' in (bad.stdout + bad.stderr)
+    rec_ok = (recorded.get('target_tau'), recorded.get('ema')) == (0.01, 0.01)
+    same = full is not None and part is not None and len(full) == 4 and full == part
+    val_path = os.path.join(run_dir, 'val.csv')
+    if os.path.exists(val_path):
+        with open(val_path, newline='') as f:
+            vrows = list(csv.DictReader(f))
+        rec_ok &= bool(vrows) and all(r.get('val_online') not in (None, '') for r in vrows)
+    else:
+        rec_ok = False
+    ok = f1.returncode == 0 and p1.returncode == 0 and p2.returncode == 0 and refused and rec_ok and same and ev.returncode == 0
+    detail = '' if ok else 'train {} part {} resume {} refused {} recorded {} same {} eval {}{}'.format(
+        f1.returncode, p1.returncode, p2.returncode, refused, rec_ok, same, ev.returncode,
+        ': ' + (f1.stderr or p2.stderr or ev.stderr).strip().splitlines()[-1]
+        if (f1.returncode or p2.returncode or ev.returncode) and (f1.stderr or p2.stderr or ev.stderr) else '')
+    check('cologne 20. T24 round 2 run (--target_tau, --ema): trains, records both, stop + resume = '
+          'uninterrupted, refuses a resume without --ema; eval tests it', ok, detail)
+    for name in ('_check_r2_full', '_check_r2_part'):
+        shutil.rmtree(os.path.join(REPO, 'Train_MATSC', name), ignore_errors=True)
+
+    # 21. T24 round 3: --local_td end to end
+    name = '_check_r3'
+    run_dir = os.path.join(REPO, 'Train_MATSC', name)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    t1 = run(name, ['--episodes', '4', '--server', '185', '--stop_after', '2', '--local_td', '0.5'])
+    bad = run(name, ['--episodes', '4', '--server', '185', '--resume'])
+    t2 = run(name, ['--episodes', '4', '--server', '185', '--resume', '--local_td', '0.5'])
+    recorded = {}
+    if os.path.exists(os.path.join(run_dir, 'config.json')):
+        with open(os.path.join(run_dir, 'config.json')) as f:
+            recorded = json.load(f)
+    trained = rows(name) or []
+    ev = subprocess.run([sys.executable, os.path.join(HERE, 'eval_arlgos.py'), '--run', run_dir, '--n_seeds', '1',
+                         '--sim_seconds', '150', '--server', '187'], cwd=REPO, capture_output=True, text=True)
+    refused = bad.returncode != 0 and '--local_td' in (bad.stdout + bad.stderr)
+    ok = (t1.returncode == 0 and t2.returncode == 0 and refused and recorded.get('local_td') == 0.5
+          and len(trained) == 4 and any(float(r['loss']) > 0 for r in trained) and ev.returncode == 0)
+    detail = '' if ok else 'train {} resume {} refused {} recorded {} rows {} eval {}{}'.format(
+        t1.returncode, t2.returncode, refused, recorded.get('local_td'), len(trained), ev.returncode,
+        ': ' + (t1.stderr or t2.stderr or ev.stderr).strip().splitlines()[-1]
+        if (t1.returncode or t2.returncode or ev.returncode) and (t1.stderr or t2.stderr or ev.stderr) else '')
+    check('cologne 21. T24 round 3 run (--local_td): trains, records it, refuses a resume without it; '
+          'eval tests it', ok, detail)
+    shutil.rmtree(run_dir, ignore_errors=True)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -575,6 +811,8 @@ def main():
     if not args.sumo_only:
         graph_checks(args.net)
         t24_graph_checks(args.net)
+        t24r2_graph_checks(args.net)
+        t24r3_graph_checks(args.net)
     if not args.graph_only:
         sumo_checks()
     sys.exit(1 if FAILED else 0)

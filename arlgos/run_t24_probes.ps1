@@ -38,7 +38,102 @@ $Probes = @(
     @{ Name = 't24p_graphmove_cologne_network_8_seed1';   Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 120;
        Extra = @('--mixer', 'graph', '--phase_head', 'movement') },
     @{ Name = 't24p_graphlnmove_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 120;
-       Extra = @('--mixer', 'graph', '--norm', 'layer', '--phase_head', 'movement') }
+       Extra = @('--mixer', 'graph', '--norm', 'layer', '--phase_head', 'movement') },
+    # T24 round 2 (2026-12-09, laptop): is the collapse caused by a target network that moves too fast?
+    # Paired on the laptop (machines are not step-identical): default vs default + a soft target that
+    # averages about 400 steps (--target_tau 0.0025; the default hard-copies every 50 steps), Grid 4x4
+    # seed 3 (the lab default gridlocked at episode 99). --ema never changes training, so the same run
+    # also gives the averaged policy: val_queue = averaged weights, val_online = the online weights.
+    @{ Name = 't24p_default_grid_network_4_4_seed3';      Net = 'grid_network_4_4';  Seed = 3; StopAfter = 100; ValEvery = 50; Cap = 130;
+       Extra = @() },
+    @{ Name = 't24p_tauema_grid_network_4_4_seed3';       Net = 'grid_network_4_4';  Seed = 3; StopAfter = 100; ValEvery = 50; Cap = 140;
+       Extra = @('--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # no-harm check on a stable network, paired with t24p_graphmove_cologne_network_8_seed1 (best probe)
+    @{ Name = 't24p_graphmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 75;
+       Extra = @('--mixer', 'graph', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # 15:23: the soft target alone cured the default's collapse (val 0.092 at ep 99 vs 1.919). Is LayerNorm still
+    # needed? The lightest, fastest model (light mixer, no LayerNorm) + the stabilisers:
+    @{ Name = 't24p_graphtauema_grid_network_4_4_seed3';   Net = 'grid_network_4_4'; Seed = 3; StopAfter = 125; ValEvery = 25; Cap = 170;
+       Extra = @('--mixer', 'graph', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # the stabilisers on top of the recommended architecture, paired with t24p_graphln_grid_network_4_4_seed3
+    # 18:04: on Grid 4x4 the default mixer + stabilisers learned fastest (0.092 at ep 99). Does the default mixer also
+    # win on a heterogeneous network? Paired with t24p_graphmovetauema_cologne_network_8_seed1 (light mixer).
+    # (2026-12-11: moved first; it never ran on 12-09.)
+    @{ Name = 't24p_movetauema_cologne_network_8_seed1';  Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 100;
+       Extra = @('--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # ---- T24 round 3 (2026-12-11): CREDIT ASSIGNMENT. QMIX learns from the MEAN reward of all junctions, so one
+    # junction's own effect is ~1/J of its target (J = 16-30 on the losing networks). IQL (existing --algo iql) drops
+    # the mixer: each junction learns from its own reward, same reward values, and is the lightest model (33 k
+    # parameters on Grid 4x4). Paired with t24p_tauema_grid... (QMIX, same seed, same stabilisers) and
+    # t24p_movetauema_cologne... / t24p_graphmovetauema_cologne...
+    @{ Name = 't24p_iqltauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 100; ValEvery = 50; Cap = 120;
+       Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_iqlmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 100;
+       Extra = @('--algo', 'iql', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # 2026-12-12 02:25: IQL + stabilisers gave Grid 4x4 seed 3 val 0.0585 / 0.0569 (ep 49 / 99), half of QMIX's.
+    # Does it hold on another seed (seed 2: the lab default collapsed at ep 149) and later in training?
+    @{ Name = 't24p_iqltauema_grid_network_4_4_seed2'; Net = 'grid_network_4_4'; Seed = 2; StopAfter = 100; ValEvery = 50; Cap = 120;
+       Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # the hybrid: QMIX loss + 0.5 x each junction's own TD loss (--local_td, new flag; 0.5 fixed before any result,
+    # so the mixer's team target stays the main signal). Paired with the same QMIX + stabiliser probes.
+    @{ Name = 't24p_localtauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 100; ValEvery = 50; Cap = 120;
+       Extra = @('--local_td', '0.5', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_localmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 100;
+       Extra = @('--local_td', '0.5', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_iqltauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 250; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_250.json';
+       Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # 2026-12-12 08:40: IQL is the lead candidate (Grid 4x4 0.057 / 0.059 on 2 seeds, Cologne8 0.152). Before the
+    # QMIX extensions: (a) a second Cologne8 seed, (b) IQL without the movement head (is the head needed once each
+    # junction learns from its own queue?), (c) IQL Cologne8 seed 1 continued to 1000 (late stability, heterogeneous).
+    @{ Name = 't24p_iqlmovetauema_cologne_network_8_seed2'; Net = 'cologne_network_8'; Seed = 2; StopAfter = 500; ValEvery = 50; Cap = 100;
+       Extra = @('--algo', 'iql', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_iqltauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 500; ValEvery = 50; Cap = 100;
+       Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_iqlmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1000; ValEvery = 50; Cap = 100;
+       Extend = $true; Marker = 'probe_done_1000.json';
+       Extra = @('--algo', 'iql', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') }
+    # 2026-12-13: the QMIX extensions below are dropped (IQL is the lead; long runs move to the lab PC):
+    <#
+    # ---- T24 round 3 (2026-12-11, overnight): EXTENSIONS. A probe is the prefix of a 1500-episode run, so
+    # --resume continues it exactly (replay memory, RNG, optimiser and LR schedule are all restored). Do the
+    # stabilised runs keep improving where the default collapsed (Grid 4x4 lab default: best at ep 99-299,
+    # then gridlock)? Each chunk is its own <= 2 h process; Extend = never delete the run, Marker = per chunk.
+    @{ Name = 't24p_tauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 200; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_200.json';
+       Extra = @('--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_graphmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1000; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1000.json';
+       Extra = @('--mixer', 'graph', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # the stabilisers on top of the recommended architecture (stopped at episode 2 on 12-09; restarts)
+    @{ Name = 't24p_graphlntauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 125; ValEvery = 25; Cap = 120;
+       Extra = @('--mixer', 'graph', '--norm', 'layer', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_tauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 300; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_300.json';
+       Extra = @('--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # paired control for the Cologne8 extension: the same model WITHOUT the stabilisers
+    @{ Name = 't24p_graphmove_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1000; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1000.json';
+       Extra = @('--mixer', 'graph', '--phase_head', 'movement') },
+    @{ Name = 't24p_movetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1000; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1000.json';
+       Extra = @('--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_tauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 400; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_400.json';
+       Extra = @('--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_graphmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1500; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1500.json';
+       Extra = @('--mixer', 'graph', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_graphmove_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1500; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1500.json';
+       Extra = @('--mixer', 'graph', '--phase_head', 'movement') },
+    @{ Name = 't24p_movetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1500; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_1500.json';
+       Extra = @('--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    @{ Name = 't24p_tauema_grid_network_4_4_seed3'; Net = 'grid_network_4_4'; Seed = 3; StopAfter = 500; ValEvery = 50; Cap = 120;
+       Extend = $true; Marker = 'probe_done_500.json';
+       Extra = @('--target_tau', '0.0025', '--ema', '0.001', '--val_online') }
+    #>
 )
 
 function Say($m) {
@@ -91,8 +186,11 @@ Add-Type -Namespace Win32 -Name Power -MemberDefinition `
 try {
     foreach ($p in $Probes) {
         $runDir = Join-Path "Train_MATSC" $p.Name
-        $marker = Join-Path $runDir "probe_done.json"
-        if (Test-Path $marker) { Say "skip $($p.Name): finished"; continue }
+        $marker = Join-Path $runDir $(if ($p.Marker) { $p.Marker } else { "probe_done.json" })
+        $tag = "$($p.Name) to $($p.StopAfter)"
+        if (Test-Path $marker) { Say "skip ${tag}: finished"; continue }
+        if ($p.Extend -and -not (Test-Path (Join-Path $runDir "model\latest.pt"))) {
+            Say "skip ${tag}: nothing to extend (no latest.pt); the run is left untouched"; continue }
         $log = "logs\$($p.Name).log"
         $t0 = Get-Date
         $attempt = 0
@@ -100,6 +198,7 @@ try {
             $a = @("-u", "driver_arlgos.py", "--net", $p.Net, "--seed", $p.Seed, "--episodes", 1500, "--name", $p.Name,
                    "--stop_after", $p.StopAfter, "--val_every", $p.ValEvery) + $p.Extra
             if (Test-Path (Join-Path $runDir "model\latest.pt")) { $a += "--resume" }
+            elseif ($p.Extend) { Say "stop ${tag}: latest.pt vanished; the run is left untouched"; break }
             elseif (Test-Path $runDir) { Remove-Item -Recurse -Force $runDir }
             Say ("start {0} (attempt {1}): {2}" -f $p.Name, ($attempt + 1), ($a -join ' '))
             $cmd = '/c ""{0}" {1} >> "{2}" 2>&1"' -f $Python, ($a -join ' '), $log

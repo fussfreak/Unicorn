@@ -66,7 +66,20 @@ def parse_args(argv=None):
                         'in a row (0 = off, train all --episodes)')
     p.add_argument('--early_stop_min', type=int, default=0,
                    help='never stop before this many episodes')
+    # T24 round 2 (2026-12-09): stabilisers of the learning, defaults = off (models/Arlgos.py)
+    p.add_argument('--target_tau', type=float, default=0.0,
+                   help='soft (Polyak) target update after every step with this rate, instead of the '
+                        'hard copy every --target_update steps (0 = hard copy, the default)')
+    p.add_argument('--ema', type=float, default=0.0,
+                   help='validate, save and test an exponential moving average of the weights with '
+                        'this rate per step (0 = the online weights, the default)')
+    p.add_argument('--val_online', action='store_true',
+                   help='with --ema: also validate the online weights (column val_online; costs a second '
+                        'validation, changes nothing else). The checkpoint is still chosen on the average.')
     # A1's hyperparameters (rl_training.py defaults + run_A1.ps1)
+    p.add_argument('--local_td', type=float, default=0.0,
+                   help='T24 round 3: add this weight x each junction\'s own TD loss on its own reward to the '
+                        'QMIX/VDN loss (credit assignment); 0 = off (default)')
     p.add_argument('--lr', type=float, default=5e-4)
     p.add_argument('--gamma', type=float, default=0.99)
     p.add_argument('--batch_size', type=int, default=32)
@@ -151,7 +164,8 @@ def main(argv=None):
                     name, trained, args.lane_weight))
             with open(cfg_path) as f:
                 saved = json.load(f)
-            for key, default in (('mixer', 'state'), ('norm', 'none'), ('phase_head', 'lane')):
+            for key, default in (('mixer', 'state'), ('norm', 'none'), ('phase_head', 'lane'),
+                                 ('target_tau', 0.0), ('ema', 0.0), ('local_td', 0.0)):
                 if saved.get(key, default) != getattr(args, key):
                     raise SystemExit('{} trained with --{} {}; resume it with the same value, not {}'.format(
                         name, key, saved.get(key, default), getattr(args, key)))
@@ -176,7 +190,8 @@ def main(argv=None):
                         target_update=args.target_update, eps_decay=args.eps_decay, eps_min=args.eps_min,
                         pretrain_eps=args.pretrain_eps, hidden=args.hidden, mixer_embed=args.mixer_embed,
                         bootstrap_timeout=not args.terminal_at_timeout, mixer=args.mixer, norm=args.norm,
-                        phase_head=args.phase_head)
+                        phase_head=args.phase_head, target_tau=args.target_tau, ema=args.ema,
+                        local_td=args.local_td)
 
     start = 0
     if args.resume:
@@ -240,6 +255,15 @@ def main(argv=None):
             star = '  -> best_val.pt'
         row = {'episode': ep, 'val_queue': round(mean, 4)}
         row.update({'queue_{}'.format(s): round(q, 4) for s, q in zip(args.val_seeds, queues)})
+        if args.val_online and agent.ema_net is not None:
+            # the same greedy episodes with the online weights; validation draws no random numbers
+            avg, agent.ema_net = agent.ema_net, None
+            try:
+                online = [run_episode(env, agent, ep, train=False, seed=s)['queue'] for s in args.val_seeds]
+            finally:
+                agent.ema_net = avg
+            row['val_online'] = round(float(np.mean(online)), 4)
+            star += '  (online {:.4f})'.format(row['val_online'])
         row['seconds'] = round(time.time() - t0, 1)
         append_row(val_csv, row)
         print('  [VAL] ep {}  queue {:.4f} over seeds {}{}'.format(ep, mean, args.val_seeds, star), flush=True)

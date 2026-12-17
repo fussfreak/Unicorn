@@ -58,6 +58,13 @@ T24 round 3 (2026-12-11; --local_td: per-junction TD loss next to the QMIX loss)
       the loss is exactly L_mix + local_td x the per-junction (IQL) Huber loss of the same batch, for
       the state and the graph mixer; negative values and iql + local_td are refused. SUMO: a
       --local_td run trains, records it, refuses a resume without it; eval_arlgos.py tests it.
+T24 round 4 (2026-12-18; --nb_reward: neighbour-spread per-junction target; --val_flow):
+  22. graph, per network: the neighbour matrix is symmetric in pattern, zero on the diagonal, rows sum
+      to 1 (or 0 for an isolated junction); iql with nb_reward 0 gives the default's weights after
+      learning; with nb_reward a the IQL loss is exactly Huber(Q, r + a W r + gamma Q') on the same
+      batch; negative values and qmix without local_td are refused. SUMO: an iql --nb_reward
+      --val_flow run trains, records it, refuses a resume without it, writes the pending and in_net
+      validation columns; eval_arlgos.py tests it.
 Exits 1 if any check fails.
 """
 import argparse
@@ -515,6 +522,78 @@ def t24r3_graph_checks(net):
           'loss (state and graph mixer); bad values refused'.format(tag), not problems, '; '.join(problems))
 
 
+def t24r4_graph_checks(net):
+    """22. T24 round 4: --nb_reward (models/Arlgos.py), no simulation."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    from env.arlgos_env import ArlgosEnv
+    from models.Arlgos import ArlgosAgent, junction_neighbours
+
+    tag = net.split('_network')[0]
+    env = ArlgosEnv(server_number=181, test=False)
+    spec = env.graph_spec()
+    problems = []
+    n_phases = spec['phase_mask'].sum(axis=1).astype(np.int64)
+    w = junction_neighbours(spec)
+    sums = w.sum(axis=1)
+    if not (np.all(np.diag(w) == 0) and np.array_equal(w > 0, (w > 0).T)
+            and np.all((np.abs(sums - 1) < 1e-6) | (sums == 0)) and (w > 0).any()):
+        problems.append('neighbour matrix malformed')
+
+    def fill(agent, seed, n=40):
+        rng = np.random.RandomState(seed)
+        for _ in range(n):
+            obs = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            obs2 = rng.rand(agent.n_nodes, agent.f_dyn).astype(np.float32)
+            cur = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            act = np.array([rng.randint(k) for k in n_phases], dtype=np.int64)
+            agent.memory.add(obs, cur, act, -rng.rand(agent.n_agents).astype(np.float32), obs2, cur, bool(rng.rand() < 0.1))
+
+    def flat(m):
+        return torch.cat([p.detach().reshape(-1) for p in m.parameters()])
+
+    a = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, algo='iql')
+    b = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, algo='iql', nb_reward=0.0)
+    fill(a, 0)
+    fill(b, 0)
+    for _ in range(6):
+        a.learn(5)
+        b.learn(5)
+    if not torch.equal(flat(a.net), flat(b.net)):
+        problems.append('nb_reward 0 differs after learning')
+
+    alpha = 0.6
+    g = ArlgosAgent(spec, episodes=10, seed=0, batch_size=8, algo='iql', nb_reward=alpha)
+    fill(g, 3)
+    r = np.random.RandomState()
+    r.set_state(g.rng.get_state())
+    idx = r.randint(0, g.memory.size, size=g.batch_size)
+    obs, cur, act, rew, obs2, cur2, done = g.memory.sample(idx)
+    with torch.no_grad():
+        q = g.net(obs, cur).gather(2, act.unsqueeze(2)).squeeze(2)
+        best = g.net.masked(g.net(obs2, cur2)).argmax(dim=2, keepdim=True)
+        qn = g.tgt(obs2, cur2).gather(2, best).squeeze(2)
+        spread = rew + alpha * torch.matmul(rew, torch.tensor(w).t())
+        want = float(F.smooth_l1_loss(q, spread + g.gamma * qn * (1 - done).unsqueeze(1)))
+        plain = float(F.smooth_l1_loss(q, rew + g.gamma * qn * (1 - done).unsqueeze(1)))
+    got = g.learn(5)
+    if not (abs(got - want) < 1e-6 and abs(want - plain) > 1e-6):
+        problems.append('loss {:.6f} != {:.6f} (plain {:.6f})'.format(got, want, plain))
+    refused = 0
+    for kw in (dict(algo='iql', nb_reward=-0.1), dict(algo='qmix', nb_reward=0.5)):
+        try:
+            ArlgosAgent(spec, episodes=10, seed=0, **kw)
+        except ValueError:
+            refused += 1
+    ArlgosAgent(spec, episodes=10, seed=0, algo='qmix', local_td=0.5, nb_reward=0.5)   # allowed
+    if refused != 2:
+        problems.append('refused {}/2'.format(refused))
+    check('{} 22. T24 round 4: neighbour matrix; iql nb_reward 0 = default after learning; loss = Huber(Q, r + a W r '
+          '+ gamma Q\'); bad values refused ({} junctions, {} neighbour links)'.format(
+              tag, w.shape[0], int((w > 0).sum())), not problems, '; '.join(problems))
+
+
 def sumo_checks():
     import numpy as np
     from env.arlgos_env import ArlgosEnv, DISTANCE, COUNT_NORM, REWARD_SCALE
@@ -783,6 +862,40 @@ def sumo_checks():
           'eval tests it', ok, detail)
     shutil.rmtree(run_dir, ignore_errors=True)
 
+    # 22. T24 round 4: --nb_reward with --val_flow end to end
+    name = '_check_r4'
+    run_dir = os.path.join(REPO, 'Train_MATSC', name)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    t1 = run(name, ['--episodes', '4', '--server', '188', '--stop_after', '2', '--algo', 'iql', '--nb_reward', '0.5',
+                    '--val_flow'])
+    bad = run(name, ['--episodes', '4', '--server', '188', '--resume', '--algo', 'iql', '--val_flow'])
+    t2 = run(name, ['--episodes', '4', '--server', '188', '--resume', '--algo', 'iql', '--nb_reward', '0.5',
+                    '--val_flow'])
+    recorded = {}
+    if os.path.exists(os.path.join(run_dir, 'config.json')):
+        with open(os.path.join(run_dir, 'config.json')) as f:
+            recorded = json.load(f)
+    trained = rows(name) or []
+    vals = []
+    if os.path.exists(os.path.join(run_dir, 'val.csv')):
+        with open(os.path.join(run_dir, 'val.csv'), newline='') as f:
+            vals = list(csv.DictReader(f))
+    flow_ok = bool(vals) and all(r.get('pending') not in (None, '', 'nan') and r.get('in_net') not in (None, '', 'nan')
+                                 and float(r['in_net']) > 0 for r in vals)
+    ev = subprocess.run([sys.executable, os.path.join(HERE, 'eval_arlgos.py'), '--run', run_dir, '--n_seeds', '1',
+                         '--sim_seconds', '150', '--server', '189'], cwd=REPO, capture_output=True, text=True)
+    refused = bad.returncode != 0 and '--nb_reward' in (bad.stdout + bad.stderr)
+    ok = (t1.returncode == 0 and t2.returncode == 0 and refused and recorded.get('nb_reward') == 0.5
+          and recorded.get('val_flow') is True and len(trained) == 4 and flow_ok and ev.returncode == 0)
+    detail = '' if ok else 'train {} resume {} refused {} recorded {} rows {} flow {} {} eval {}{}'.format(
+        t1.returncode, t2.returncode, refused, recorded.get('nb_reward'), len(trained), flow_ok,
+        vals[-1] if vals else None, ev.returncode,
+        ': ' + (t1.stderr or t2.stderr or ev.stderr).strip().splitlines()[-1]
+        if (t1.returncode or t2.returncode or ev.returncode) and (t1.stderr or t2.stderr or ev.stderr) else '')
+    check('cologne 22. T24 round 4 run (iql --nb_reward --val_flow): trains, records it, refuses a resume without '
+          'it, writes pending/in_net; eval tests it', ok, detail)
+    shutil.rmtree(run_dir, ignore_errors=True)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -813,6 +926,7 @@ def main():
         t24_graph_checks(args.net)
         t24r2_graph_checks(args.net)
         t24r3_graph_checks(args.net)
+        t24r4_graph_checks(args.net)
     if not args.graph_only:
         sumo_checks()
     sys.exit(1 if FAILED else 0)

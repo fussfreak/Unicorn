@@ -381,6 +381,14 @@ class ArlgosEnv(MATSC_Env):
             out[t] = x
         return out
 
+    def check_terminal(self):
+        """T24 round 4: with record_flow set (greedy episodes, runner_arlgos), keep the vehicles still waiting
+        to enter the network and those inside it, read just before MATSC_Env closes SUMO. Read-only."""
+        if getattr(self, 'record_flow', False):
+            self.flow_end = {'pending': len(traci.simulation.getPendingVehicles()),
+                             'in_net': traci.vehicle.getIDCount()}
+        return super(ArlgosEnv, self).check_terminal()
+
     def calculate_reward(self):
         self._scan()
         src = self.halting if self.reward_mode == 'halting' else self.count

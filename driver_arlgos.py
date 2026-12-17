@@ -80,6 +80,13 @@ def parse_args(argv=None):
     p.add_argument('--local_td', type=float, default=0.0,
                    help='T24 round 3: add this weight x each junction\'s own TD loss on its own reward to the '
                         'QMIX/VDN loss (credit assignment); 0 = off (default)')
+    p.add_argument('--nb_reward', type=float, default=0.0,
+                   help='T24 round 4: each junction\'s own TD target uses r_j + this x the mean reward of its '
+                        'neighbouring junctions (MA2C spatial discount); needs --algo iql or --local_td; 0 = off')
+    p.add_argument('--val_flow', action='store_true',
+                   help='T24 round 4: validation also records the vehicles still waiting to enter the network '
+                        'and those inside it at the end of each episode (columns pending, in_net); changes '
+                        'nothing else')
     p.add_argument('--lr', type=float, default=5e-4)
     p.add_argument('--gamma', type=float, default=0.99)
     p.add_argument('--batch_size', type=int, default=32)
@@ -165,7 +172,7 @@ def main(argv=None):
             with open(cfg_path) as f:
                 saved = json.load(f)
             for key, default in (('mixer', 'state'), ('norm', 'none'), ('phase_head', 'lane'),
-                                 ('target_tau', 0.0), ('ema', 0.0), ('local_td', 0.0)):
+                                 ('target_tau', 0.0), ('ema', 0.0), ('local_td', 0.0), ('nb_reward', 0.0)):
                 if saved.get(key, default) != getattr(args, key):
                     raise SystemExit('{} trained with --{} {}; resume it with the same value, not {}'.format(
                         name, key, saved.get(key, default), getattr(args, key)))
@@ -191,7 +198,7 @@ def main(argv=None):
                         pretrain_eps=args.pretrain_eps, hidden=args.hidden, mixer_embed=args.mixer_embed,
                         bootstrap_timeout=not args.terminal_at_timeout, mixer=args.mixer, norm=args.norm,
                         phase_head=args.phase_head, target_tau=args.target_tau, ema=args.ema,
-                        local_td=args.local_td)
+                        local_td=args.local_td, nb_reward=args.nb_reward)
 
     start = 0
     if args.resume:
@@ -241,7 +248,8 @@ def main(argv=None):
 
     def validate(ep):
         t0 = time.time()
-        queues = [run_episode(env, agent, ep, train=False, seed=s)['queue'] for s in args.val_seeds]
+        outs = [run_episode(env, agent, ep, train=False, seed=s) for s in args.val_seeds]
+        queues = [o['queue'] for o in outs]
         mean = float(np.mean(queues))
         if mean < stale['ref'] * (1 - EARLY_STOP_MARGIN):
             stale.update(n=0, ref=mean)
@@ -264,6 +272,10 @@ def main(argv=None):
                 agent.ema_net = avg
             row['val_online'] = round(float(np.mean(online)), 4)
             star += '  (online {:.4f})'.format(row['val_online'])
+        if args.val_flow:
+            row['pending'] = round(float(np.mean([o.get('pending', float('nan')) for o in outs])), 1)
+            row['in_net'] = round(float(np.mean([o.get('in_net', float('nan')) for o in outs])), 1)
+            star += '  (waiting to enter {:.0f}, inside {:.0f})'.format(row['pending'], row['in_net'])
         row['seconds'] = round(time.time() - t0, 1)
         append_row(val_csv, row)
         print('  [VAL] ep {}  queue {:.4f} over seeds {}{}'.format(ep, mean, args.val_seeds, star), flush=True)

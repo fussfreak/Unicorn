@@ -213,6 +213,19 @@ class ArlgosNet(nn.Module):
         return q.masked_fill(~self.phase_mask.unsqueeze(0), float('-inf'))
 
 
+def junction_neighbours(spec):
+    """(J, J) row-normalised: 1/deg(j) where junctions j != k share an up/down lane link, else 0."""
+    node_agent = np.asarray(spec['node_agent'])
+    j_count = int(spec['phase_mask'].shape[0])
+    p = np.zeros((j_count, len(node_agent)), dtype=np.float64)
+    p[node_agent, np.arange(len(node_agent))] = 1.0
+    link = np.asarray(spec['a_up']) + np.asarray(spec['a_down'])
+    a = (p @ link @ p.T) > 0
+    a = np.logical_or(a, a.T)
+    np.fill_diagonal(a, False)
+    return row_normalise(a.astype(np.float32))
+
+
 def row_normalise_last(w):
     """(J, P, N) phase weights -> each phase's weights sum to 1 (zero rows stay zero)."""
     d = w.sum(axis=-1, keepdims=True)
@@ -329,13 +342,17 @@ class ArlgosAgent(object):
                  lr=5e-4, gamma=0.99, batch_size=32, memory_size=20000, target_update=50,
                  eps_decay=0.82, eps_min=None, pretrain_eps=2, hidden=HEAD_HIDDEN,
                  mixer_embed=MIXER_EMBED, grad_clip=1.0, bootstrap_timeout=True, mixer='state', norm='none',
-                 phase_head='lane', target_tau=0.0, ema=0.0, local_td=0.0):
+                 phase_head='lane', target_tau=0.0, ema=0.0, local_td=0.0, nb_reward=0.0):
         if not (0.0 <= float(target_tau) < 1.0 and 0.0 <= float(ema) < 1.0):
             raise ValueError('target_tau and ema must be in [0, 1), got {} and {}'.format(target_tau, ema))
         if float(local_td) < 0.0 or (float(local_td) > 0.0 and algo == 'iql'):
             raise ValueError('local_td must be >= 0 and needs a mixer (qmix or vdn); got {} with {}'.format(
                 local_td, algo))
         self.local_td = float(local_td)
+        if float(nb_reward) < 0.0 or (float(nb_reward) > 0.0 and algo != 'iql' and float(local_td) == 0.0):
+            raise ValueError('nb_reward must be >= 0 and needs a per-junction TD loss (iql, or local_td > 0); '
+                             'got {} with {} and local_td {}'.format(nb_reward, algo, local_td))
+        self.nb_reward = float(nb_reward)
         if algo not in ALGOS:
             raise ValueError('algo must be one of {}, got {!r}'.format(ALGOS, algo))
         if mixer not in MIXERS:
@@ -377,6 +394,11 @@ class ArlgosAgent(object):
             self.ema_net = copy.deepcopy(self.net)
             for p in self.ema_net.parameters():
                 p.requires_grad_(False)
+        # T24 round 4: neighbouring junctions (any up/down lane link between them), row-normalised. A buffer of
+        # the agent, not of the network: nothing is saved and nothing random is drawn, so nb_reward 0 = default.
+        self.nb_w = None
+        if self.nb_reward > 0:
+            self.nb_w = torch.tensor(junction_neighbours(spec), dtype=torch.float32)
         self.opt = torch.optim.Adam(params, lr=lr)
         self.sched = torch.optim.lr_scheduler.CosineAnnealingLR(self.opt, T_max=int(episodes), eta_min=1e-5)
         self.memory = Replay(memory_size, self.n_nodes, self.f_dyn, self.n_agents)
@@ -434,7 +456,7 @@ class ArlgosAgent(object):
             best = self.net.masked(self.net(obs2, cur2)).argmax(dim=2, keepdim=True)  # online picks
             qn = self.tgt(obs2, cur2).gather(2, best).squeeze(2)                      # target scores
         if self.mixer is None:                  # iql: every junction on its own reward
-            loss = F.smooth_l1_loss(q, rew + self.gamma * qn * (1 - done).unsqueeze(1))
+            loss = F.smooth_l1_loss(q, self._own_reward(rew) + self.gamma * qn * (1 - done).unsqueeze(1))
         else:
             q_tot = self.mixer(q, obs.reshape(obs.shape[0], -1))
             with torch.no_grad():
@@ -447,7 +469,17 @@ class ArlgosAgent(object):
 
     def _local_loss(self, q, qn, rew, done):
         """T24 round 3: every junction's own TD loss on its own reward (the IQL loss)."""
-        return F.smooth_l1_loss(q, rew + self.gamma * qn * (1 - done).unsqueeze(1))
+        return F.smooth_l1_loss(q, self._own_reward(rew) + self.gamma * qn * (1 - done).unsqueeze(1))
+
+    def _own_reward(self, rew):
+        """T24 round 4 (--nb_reward a): the reward a junction's own TD target uses,
+            r~_j = r_j + a * mean_{k neighbour of j} r_k,
+        MA2C's spatially discounted reward (Chu et al. 2019). The same per-junction rewards, only the
+        credit is spread to the neighbours: a junction now pays for the queues it sends to (or holds
+        back from) the junctions next to it. a = 0 is plain IQL, unchanged."""
+        if self.nb_w is None:
+            return rew
+        return rew + self.nb_reward * torch.matmul(rew, self.nb_w.t())
 
     def _step(self, loss):
         self.opt.zero_grad()

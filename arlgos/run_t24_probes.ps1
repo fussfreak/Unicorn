@@ -92,7 +92,19 @@ $Probes = @(
        Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
     @{ Name = 't24p_iqlmovetauema_cologne_network_8_seed1'; Net = 'cologne_network_8'; Seed = 1; StopAfter = 1000; ValEvery = 50; Cap = 100;
        Extend = $true; Marker = 'probe_done_1000.json';
-       Extra = @('--algo', 'iql', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') }
+       Extra = @('--algo', 'iql', '--phase_head', 'movement', '--target_tau', '0.0025', '--ema', '0.001', '--val_online') },
+    # ---- T24 round 4 (2026-12-18, overnight): IQL fails on the busy networks (lab group 2). Does spreading each
+    # junction's TD target to its neighbours (--nb_reward, MA2C's spatial discount) make it care about the queues
+    # it sends downstream? Arterial 4x4 (IQL settles by episode 50 on the lab PC), 100 episodes, then Grid 5x5.
+    # --val_flow also records the vehicles still waiting to enter the network (blocked demand).
+    @{ Name = 't24p_iqltauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb05tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb10tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--nb_reward', '1.0', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb05tauema_grid_network_5_5_seed1'; Net = 'grid_network_5_5'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') }
     # 2026-12-13: the QMIX extensions below are dropped (IQL is the lead; long runs move to the lab PC):
     <#
     # ---- T24 round 3 (2026-12-11, overnight): EXTENSIONS. A probe is the prefix of a 1500-episode run, so

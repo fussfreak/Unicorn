@@ -101,10 +101,27 @@ $Probes = @(
        Extra = @('--algo', 'iql', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
     @{ Name = 't24p_iqlnb05tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
        Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    # 02:40: the IQL control gets WORSE after exploration ends (val 1.06 -> 1.65 by ep 99; lab IQL plateaus from
+    # ep 20 for 1500 episodes). Unicorn uses gamma 0.95 (parameters.py), ARLGOS 0.99: a 25-30 min horizon at one
+    # decision per 15-20 s, on networks that fill up over the hour. Probe gamma 0.95 next, alone and with nb_reward.
+    @{ Name = 't24p_iqlg95tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb05g95tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlg95tauema_grid_network_5_5_seed1'; Net = 'grid_network_5_5'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 200;
+       Extra = @('--algo', 'iql', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    # 05:20: nb_reward 0.5 + gamma 0.95 is the only variant still improving at ep 99 on Arterial (0.958, below the
+    # lab IQL seed-1 best 1.035). Check it is not seed noise (seed 2), that it keeps improving (seed 1 to 200), and
+    # whether it also helps the network IQL loses worst (Grid 5x5).
+    @{ Name = 't24p_iqlnb05g95tauema_arterial_network_4_4_seed2'; Net = 'arterial_network_4_4'; Seed = 2; StopAfter = 100; ValEvery = 25; Cap = 170;
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb05g95tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 200; ValEvery = 25; Cap = 170;
+       Extend = $true; Marker = 'probe_done_200.json';
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
+    @{ Name = 't24p_iqlnb05g95tauema_grid_network_5_5_seed1'; Net = 'grid_network_5_5'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 200;
+       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--gamma', '0.95', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
     @{ Name = 't24p_iqlnb10tauema_arterial_network_4_4_seed1'; Net = 'arterial_network_4_4'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
-       Extra = @('--algo', 'iql', '--nb_reward', '1.0', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') },
-    @{ Name = 't24p_iqlnb05tauema_grid_network_5_5_seed1'; Net = 'grid_network_5_5'; Seed = 1; StopAfter = 100; ValEvery = 25; Cap = 170;
-       Extra = @('--algo', 'iql', '--nb_reward', '0.5', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') }
+       Extra = @('--algo', 'iql', '--nb_reward', '1.0', '--target_tau', '0.0025', '--ema', '0.001', '--val_flow') }
     # 2026-12-13: the QMIX extensions below are dropped (IQL is the lead; long runs move to the lab PC):
     <#
     # ---- T24 round 3 (2026-12-11, overnight): EXTENSIONS. A probe is the prefix of a 1500-episode run, so

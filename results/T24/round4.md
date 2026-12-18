@@ -17,5 +17,5 @@ queue = mean validation queue over seeds 5042-5046 (lower is better); pending = 
 | Variant | ep 24 | ep 49 | ep 74 | ep 99 | best |
 |---|---|---|---|---|---|
 | lab IQL seed 1 (queue only) |  | 2.478 |  | 2.165 | |
-| IQL + gamma 0.95 | 2.291 (pend 14.4, in 290.0) | 2.562 (pend 69.8, in 401.0) |  |  | 2.291 |
+| IQL + gamma 0.95 | 2.291 (pend 14.4, in 290.0) | 2.562 (pend 69.8, in 401.0) | 1.971 (pend 19.4, in 100.8) | 2.362 (pend 52.6, in 294.4) | 1.971 |
 

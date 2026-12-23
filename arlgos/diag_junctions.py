@@ -256,7 +256,7 @@ def replay(args):
 
     env = DiagEnv.from_run_config(cfg, args.server, test=False)
     arch = arch_kwargs(cfg)                                     # T24 options; older runs: defaults
-    spec = env.graph_spec(movements=arch['phase_head'] == 'movement')
+    spec = env.graph_spec(movements=arch['phase_head'] == 'movement', phase_pressure=cfg.get('phase_pressure', False))
     agent = ArlgosAgent(spec, episodes=1, seed=0, algo=cfg['algo'], conv=cfg['conv'], inter=not cfg['no_inter'],
                         agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'], mixer_embed=cfg['mixer_embed'],
                         **arch)

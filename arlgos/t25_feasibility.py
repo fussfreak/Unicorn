@@ -16,7 +16,7 @@ run = os.path.join(REPO, 'Train_MATSC', 't24p_iqlmovetauema_cologne_network_8_se
 cfg = json.load(open(os.path.join(run, 'config.json')))
 env = ArlgosEnv.from_run_config(cfg, 977, test=False)
 arch = arch_kwargs(cfg)
-spec = env.graph_spec(movements=arch['phase_head'] == 'movement')
+spec = env.graph_spec(movements=arch['phase_head'] == 'movement', phase_pressure=cfg.get('phase_pressure', False))
 agent = ArlgosAgent(spec, episodes=1, seed=0, algo=cfg['algo'], conv=cfg['conv'], inter=not cfg['no_inter'],
                     agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'], mixer_embed=cfg['mixer_embed'], **arch)
 ck = torch.load(os.path.join(run, 'model', 'best_val.pt'), map_location='cpu'); agent.load_policy(ck)

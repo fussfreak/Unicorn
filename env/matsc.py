@@ -13,14 +13,15 @@ from collections import OrderedDict
 from maps.net_simu_generator import gen_cfg_file
 
 
-def draw_train_seed():
+def draw_train_seed(rng=None, excluded=()):
     """
     ARLGOS: simulation seed for one training episode, never a reserved test or validation seed
     @return: int in [0, 100000)
     """
-    seed = np.random.randint(0, 100000)
-    while seed in SUMO_PARAMS.TEST_SEEDS or seed in SUMO_PARAMS.VAL_SEEDS:
-        seed = np.random.randint(0, 100000)
+    rng = np.random if rng is None else rng
+    seed = rng.randint(0, 100000)
+    while seed in SUMO_PARAMS.TEST_SEEDS or seed in SUMO_PARAMS.VAL_SEEDS or seed in excluded:
+        seed = rng.randint(0, 100000)
     return seed
 
 
@@ -231,7 +232,7 @@ class MATSC_Env(gym.Env, ABC):
         print('Worker {} || Reset Environment'.format(self.server_number))
         # Set random seed for simulation
         if self.random_seed:
-            self.seed = draw_train_seed()  # ARLGOS: upstream np.random.randint(0, 100000)
+            self.seed = draw_train_seed(getattr(self, 'train_rng', None), getattr(self, 'val_seeds', ()))
         else:
             self.seed += 1
 

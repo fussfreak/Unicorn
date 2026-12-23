@@ -10,7 +10,7 @@ Output, in Train_MATSC/<name>/ (name defaults to arlgos_<net>_seed<k>):
     config.json            every setting, the machine, the graph's size
     train.csv              one row per training episode
     val.csv                one row per validation (greedy episodes on --val_seeds)
-    model/best_val.pt      the policy with the lowest validation queue so far
+    model/best_val.pt      lowest validation queue (optional completion constraint at final selection)
     model/ckpt_<ep>.pt     the policy every --save_every episodes
     model/latest.pt        full training state every --latest_every episodes (for --resume)
 
@@ -60,6 +60,10 @@ def parse_args(argv=None):
                    help='LayerNorm in the GNN layers and the Q head')
     p.add_argument('--phase_head', default='lane', choices=['lane', 'movement'],
                    help='describe a phase by the lanes (default) or the (lane, turn) movements it serves')
+    p.add_argument('--phase_pressure', action='store_true',
+                   help='add one learned phase pressure coefficient on existing count observations')
+    p.add_argument('--flow_tolerance', type=float, default=None,
+                   help='choose minimum queue within this fractional loss of maximum validation completion')
     p.add_argument('--early_stop', type=int, default=0,
                    help='T24 stopping rule, fixed in advance, validation only: stop when the best '
                         'validation queue has not improved by at least 1 %% for this many validations '
@@ -139,8 +143,23 @@ def keep_rows_before(path, episode):
         append_row(path, r)
 
 
+def flow_choice(history, tolerance):
+    """Choose once from validation only. Break queue ties in favour of earlier checkpoints."""
+    peak = max(x['completion'] for x in history)
+    if peak <= 0:
+        raise ValueError('no trips finished in validation, cannot select a flow-qualified policy')
+    return min((x for x in history if x['completion'] >= (1 - tolerance) * peak),
+               key=lambda x: (x['val_queue'], x['episode']))
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.flow_tolerance is not None:
+        if not 0 <= args.flow_tolerance < 1 or not args.val_seeds or args.early_stop:
+            raise SystemExit('--flow_tolerance needs [0,1), validation seeds and no queue-only early stop')
+        args.val_flow = True
+    if len(set(args.val_seeds)) != len(args.val_seeds):
+        raise SystemExit('duplicate validation seed')
     os.environ['UNICORN_NET'] = args.net          # parameters.py reads it when first imported
     os.chdir(REPO)
     sys.path.insert(0, REPO)
@@ -172,10 +191,21 @@ def main(argv=None):
             with open(cfg_path) as f:
                 saved = json.load(f)
             for key, default in (('mixer', 'state'), ('norm', 'none'), ('phase_head', 'lane'),
-                                 ('target_tau', 0.0), ('ema', 0.0), ('local_td', 0.0), ('nb_reward', 0.0)):
+                                 ('target_tau', 0.0), ('ema', 0.0), ('local_td', 0.0), ('nb_reward', 0.0),
+                                 ('phase_pressure', False), ('flow_tolerance', None)):
                 if saved.get(key, default) != getattr(args, key):
                     raise SystemExit('{} trained with --{} {}; resume it with the same value, not {}'.format(
                         name, key, saved.get(key, default), getattr(args, key)))
+            for key, value in vars(args).items():
+                if key not in ('name', 'server', 'resume', 'stop_after', 'latest_every', 'save_every') and (
+                        key in saved and saved[key] != value):
+                    raise SystemExit('resume changes --{} for {}'.format(key, name))
+            if saved.get('demand', 'published') != SUMO_PARAMS.DEMAND:
+                raise SystemExit('resume changes traffic demand')
+            if 'seed_protocol' not in saved and (args.net == 'grid_network_5_5' or args.val_flow):
+                raise SystemExit('legacy Grid 5x5 seed stream or flow schema: use a fresh run name')
+        else:
+            raise SystemExit('resume requires config.json')
     elif os.path.exists(run_dir):
         raise SystemExit('{} exists; pick another --name, or --resume'.format(run_dir))
     reserved = set(SUMO_PARAMS.TEST_SEEDS)
@@ -185,12 +215,15 @@ def main(argv=None):
     os.makedirs(model_dir, exist_ok=True)
 
     random.seed(args.seed)
-    np.random.seed(args.seed)                     # the env draws its training SUMO seeds here
+    np.random.seed(args.seed)
     server = args.server if args.server is not None else 100 + args.seed
     env = ArlgosEnv(server_number=server, test=False, reward=args.reward, lane_weight=args.lane_weight)
+    env.train_rng = np.random.RandomState(args.seed)
+    env.val_seeds = set(args.val_seeds)
+    env.collect_flow = args.val_flow
     if args.sim_seconds:
         env.max_sumo_step = args.sim_seconds
-    spec = env.graph_spec(movements=args.phase_head == 'movement')
+    spec = env.graph_spec(movements=args.phase_head == 'movement', phase_pressure=args.phase_pressure)
     agent = ArlgosAgent(spec, episodes=args.episodes, seed=args.seed, algo=args.algo, conv=args.conv,
                         inter=not args.no_inter, agent_id=not args.no_agent_id, lr=args.lr,
                         gamma=args.gamma, batch_size=args.batch_size, memory_size=args.memory_size,
@@ -198,14 +231,19 @@ def main(argv=None):
                         pretrain_eps=args.pretrain_eps, hidden=args.hidden, mixer_embed=args.mixer_embed,
                         bootstrap_timeout=not args.terminal_at_timeout, mixer=args.mixer, norm=args.norm,
                         phase_head=args.phase_head, target_tau=args.target_tau, ema=args.ema,
-                        local_td=args.local_td, nb_reward=args.nb_reward)
+                        local_td=args.local_td, nb_reward=args.nb_reward, phase_pressure=args.phase_pressure)
 
     start = 0
+    history = []
+    elapsed = 0.
     if args.resume:
         state = torch.load(latest, map_location='cpu')
         agent.load_full(state['agent'])
         random.setstate(state['rng']['random'])
         np.random.set_state(state['rng']['numpy'])
+        env.train_rng.set_state(state['rng'].get('traffic', state['rng']['numpy']))
+        history = state.get('flow_history', [])
+        elapsed = state.get('elapsed', 0.)
         torch.set_rng_state(state['rng']['torch'])
         start = state['episode']
         keep_rows_before(train_csv, start)
@@ -214,6 +252,7 @@ def main(argv=None):
     else:
         from common import machine_info
         cfg = dict(vars(args), name=name, server=server, method='ARLGOS-v2',
+                   seed_protocol='isolated-v1',
                    green_s=env.green_s, yellow_s=env.yellow_s, teleport_s=env.sumo_teleport_time,
                    episode_s=env.max_sumo_step, eps_min_used=agent.eps_min,
                    n_junctions=agent.n_agents, n_nodes=agent.n_nodes, max_phases=agent.max_phases,
@@ -231,7 +270,9 @@ def main(argv=None):
 
     def save_latest(next_episode):
         atomic_save({'agent': agent.full_state(), 'episode': next_episode,
+                     'flow_history': history, 'elapsed': elapsed + time.time() - t_start,
                      'rng': {'random': random.getstate(), 'numpy': np.random.get_state(),
+                             'traffic': env.train_rng.get_state(),
                              'torch': torch.get_rng_state()}}, latest)
 
     # T24 stopping rule: validations since the best last improved by >= 1 %; restored on --resume
@@ -273,9 +314,16 @@ def main(argv=None):
             row['val_online'] = round(float(np.mean(online)), 4)
             star += '  (online {:.4f})'.format(row['val_online'])
         if args.val_flow:
-            row['pending'] = round(float(np.mean([o.get('pending', float('nan')) for o in outs])), 1)
-            row['in_net'] = round(float(np.mean([o.get('in_net', float('nan')) for o in outs])), 1)
+            for key in ('pending', 'in_net', 'entered', 'arrived', 'teleports', 'completion'):
+                row[key] = float(np.mean([o[key] for o in outs]))
+            if args.flow_tolerance is not None:
+                entry = dict(episode=ep, val_queue=mean, completion=row['completion'])
+                history.append(entry)
+                atomic_save(dict(agent.policy_state(), **entry),
+                            os.path.join(model_dir, 'flow_{:04d}.pt'.format(ep + 1)))
             star += '  (waiting to enter {:.0f}, inside {:.0f})'.format(row['pending'], row['in_net'])
+        if args.phase_pressure:
+            row['pressure_gain'] = agent.policy_net().pressure_gain.item()
         row['seconds'] = round(time.time() - t0, 1)
         append_row(val_csv, row)
         print('  [VAL] ep {}  queue {:.4f} over seeds {}{}'.format(ep, mean, args.val_seeds, star), flush=True)
@@ -323,12 +371,21 @@ def main(argv=None):
             traci.close()
         except Exception:
             pass
-    with open(os.path.join(run_dir, 'done.json'), 'w') as f:
-        done = {'episodes': args.episodes, 'hours': round((time.time() - t_start) / 3600.0, 2),
-                'best_val_queue': agent.best_val}
+    selected = None
+    if args.flow_tolerance is not None:
+        selected = flow_choice(history, args.flow_tolerance)
+        path = os.path.join(model_dir, 'flow_{:04d}.pt'.format(selected['episode'] + 1))
+        atomic_save(torch.load(path, map_location='cpu'), os.path.join(model_dir, 'best_val.pt'))
+    with open(os.path.join(run_dir, 'done.json.tmp'), 'w') as f:
+        done = {'episodes': args.episodes, 'hours': round((elapsed + time.time() - t_start) / 3600.0, 2),
+                'best_val_queue': selected['val_queue'] if selected else agent.best_val}
+        if selected:
+            done.update(selection=selected, peak_completion=max(x['completion'] for x in history),
+                        unconstrained_min_queue=agent.best_val)
         if args.early_stop:
             done['episodes_trained'] = trained_to          # T24: < episodes when the stopping rule fired
         json.dump(done, f)
+    os.replace(os.path.join(run_dir, 'done.json.tmp'), os.path.join(run_dir, 'done.json'))
     print('[ARLGOS] done: {}'.format(run_dir), flush=True)
 
 

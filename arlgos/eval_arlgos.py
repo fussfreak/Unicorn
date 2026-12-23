@@ -43,6 +43,9 @@ def load_run_config(run):
 def evaluate(args):
     run = os.path.abspath(os.path.join(REPO, args.run) if not os.path.isabs(args.run) else args.run)
     cfg = load_run_config(run)
+    if cfg.get('flow_tolerance') is not None and not args.watch:
+        if not os.path.isfile(os.path.join(run, 'done.json')) or args.checkpoint != 'best_val.pt':
+            raise SystemExit('flow-constrained evaluation requires the completed selection in best_val.pt')
     out = os.path.join(run, 'eval')
     if os.path.exists(os.path.join(out, 'test.json')) and not (args.force or args.watch):
         raise SystemExit('{} is already tested (test seeds are used once); --force to redo'.format(run))
@@ -72,7 +75,8 @@ def evaluate(args):
             raise SystemExit('--watch needs the traci client: unset UNICORN_LIBSUMO')
         env.gui = True
     arch = arch_kwargs(cfg)                                     # T24 options; older runs: defaults
-    agent = ArlgosAgent(env.graph_spec(movements=arch['phase_head'] == 'movement'), episodes=1, seed=0,
+    agent = ArlgosAgent(env.graph_spec(movements=arch['phase_head'] == 'movement',
+                                      phase_pressure=cfg.get('phase_pressure', False)), episodes=1, seed=0,
                         algo=cfg['algo'], conv=cfg['conv'],
                         inter=not cfg['no_inter'], agent_id=not cfg['no_agent_id'], hidden=cfg['hidden'],
                         mixer_embed=cfg['mixer_embed'], **arch)
@@ -83,7 +87,8 @@ def evaluate(args):
     if args.sim_seconds or args.n_seeds:           # pipeline checks only; recorded in config.json
         env.max_test_step = args.sim_seconds or env.max_test_step
         seeds = seeds[:args.n_seeds or len(seeds)]
-    seconds = []
+    seconds, flows = [], []
+    env.record_flow = not args.watch
     for i, seed in enumerate(seeds):
         t0 = time.time()
         env.curr_episode = i
@@ -97,6 +102,7 @@ def evaluate(args):
             switches += info[1]
         if not args.watch:
             env.collect_trip_data()
+            flows.append(dict(env.flow_end, seed=seed))
         seconds.append(round(time.time() - t0, 1))
         print('[TEST] seed {}  {} steps  decision-point queue {:.3f}  switch rate {:.2f}  {:.0f} s'.format(
             seed, steps, env.mean_queue(), switches / steps, seconds[-1]), flush=True)
@@ -116,8 +122,10 @@ def evaluate(args):
               'seeds': seeds,
               'per_seed': {k: [float(per_episode[e][k]) for e in sorted(per_episode)] for k in METRIC_KEYS},
               'pooled': {k: [float(pooled[k][0]), float(pooled[k][1])] for k in METRIC_KEYS},
-              'episode_seconds': seconds}
-    with open(os.path.join(out, 'test.json'), 'w') as f:
+              'episode_seconds': seconds, 'flow': flows, 'flow_tolerance': cfg.get('flow_tolerance')}
+    if any(abs(f['completion'] - c) > 1e-9 for f, c in zip(flows, result['per_seed']['completion'])):
+        raise RuntimeError('SUMO arrival counts disagree with the test scores')
+    with open(os.path.join(out, 'test.json.tmp'), 'w') as f:
         json.dump(result, f, indent=1)
     md = ['# Test: {}'.format(result['run']), '',
           '`{}` (episode {}, validation queue {}) on seeds {}, greedy, {} s episodes.'.format(
@@ -136,6 +144,7 @@ def evaluate(args):
                    'lane_weight': env.lane_weight,
                    'sumo_client': 'libsumo' if os.environ.get('UNICORN_LIBSUMO') == '1' else 'traci',
                    'machine': machine_info()}, f, indent=1, default=str)
+    os.replace(os.path.join(out, 'test.json.tmp'), os.path.join(out, 'test.json'))
     print('\n'.join(md))
 
 

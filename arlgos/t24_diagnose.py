@@ -19,9 +19,11 @@ Per network:
 """
 import csv
 import glob
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
 import json
 import os
-import re
 import sys
 from collections import Counter
 
@@ -29,6 +31,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, REPO)
 sys.path.insert(0, HERE)
 from diag_junctions import load_config, phase_audit  # noqa: E402
 
@@ -37,11 +40,6 @@ NETS = ['arterial_network_4_4', 'grid_network_4_4', 'grid_network_5_5', 'cologne
 LABEL = {'arterial_network_4_4': 'Arterial 4x4', 'grid_network_4_4': 'Grid 4x4', 'grid_network_5_5': 'Grid 5x5',
          'cologne_network_8': 'Cologne8', 'ingolstadt_network_21': 'Ingolstadt', 'monaco_network_30': 'Monaco',
          'shenzhen_network_29': 'Nanshan', 'shaoxing_network_7': 'Fenglin'}
-PAPER = {'arterial_network_4_4': 0.80, 'grid_network_4_4': 0.06, 'grid_network_5_5': 0.95,
-         'cologne_network_8': 0.14, 'ingolstadt_network_21': 0.20, 'monaco_network_30': 0.74,
-         'shenzhen_network_29': 0.78, 'shaoxing_network_7': 0.37}
-
-
 def structure(net):
     cfg = load_config(net)
     audit = phase_audit(cfg)
@@ -57,45 +55,56 @@ def structure(net):
 
 
 def demand(net, n_incoming):
-    main = os.path.join(REPO, 'maps', net, '{}.rou.xml'.format(net))
-    rou = [main] if os.path.exists(main) else sorted(glob.glob(os.path.join(REPO, 'maps', net, '*.rou.xml')))
-    if not rou:
-        return {}
-    text = open(rou[0], encoding='utf-8', errors='ignore').read()
+    """Read the actual worker schedule without writing anything into maps/."""
+    from maps.net_simu_generator import gen_cfg_file
+    if os.environ.get('UNICORN_DEMAND', 'published') == 'heldout':
+        raise ValueError('this diagnosis describes the archived published-demand runs')
     origins = Counter()
-    veh = 0
-    tags = re.findall(r'<(?:vehicle|trip)\b[^>]*>', text)
-    deps = [re.search(r'\bdepart="([\d.]+)"', t) for t in tags]
-    t0 = min([float(d.group(1)) for d in deps if d] or [0.0])           # Cologne8 starts at 25200 s
-    for tag, dep in zip(tags, deps):                                     # departures in the first hour
-        if dep and float(dep.group(1)) < t0 + 3600:
-            veh += 1
-            src = re.search(r'\b(?:from|route)="([^"]+)"', tag)
-            origins[src.group(1) if src else '?'] += 1
-    flows = re.findall(r'<flow\b[^>]*>', text)
-    n_flow = 0.0
-    for f in flows:
-        def attr(k):
-            m = re.search(r'\b{}="([^"]+)"'.format(k), f)
-            return m.group(1) if m else None
-        b, e = float(attr('begin') or 0), float(attr('end') or 3600)
-        if attr('number'):
-            n = float(attr('number'))
-        elif attr('vehsPerHour'):
-            n = float(attr('vehsPerHour')) * (e - b) / 3600.0
-        elif attr('period'):
-            n = (e - b) / float(attr('period'))
-        elif attr('probability'):
-            n = float(attr('probability')) * (e - b)
-        else:
-            n = 0.0
-        if b < 3600:
-            n_flow += n * min(1.0, (3600 - b) / max(e - b, 1))
-            origins[attr('from') or attr('route') or '?'] += n
-    total = veh + n_flow
-    cv = float(np.std(list(origins.values())) / np.mean(list(origins.values()))) if len(origins) > 1 else float('nan')
-    return {'vehicles_first_hour': int(round(total)), 'per_incoming_lane': round(total / n_incoming, 1),
-            'flows': len(flows), 'trips': veh, 'origin_cv': round(cv, 2)}
+    n_flow = veh = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / net
+        root.mkdir()
+        cfg = ET.parse(gen_cfg_file(root.as_posix(), seed=5042, thread=1))
+        start = float(cfg.find('time/begin').get('value')) if cfg.find('time/begin') is not None else 0.
+        names = cfg.find('input/route-files').get('value').split(',')
+        for name in names:
+            route = root / name
+            if not route.is_file():
+                route = Path(REPO) / 'maps' / net / name
+            for item in ET.parse(route).getroot():
+                if item.tag in ('vehicle', 'trip'):
+                    if not start <= float(item.get('depart')) < start + 3600:
+                        continue
+                    veh += 1
+                    count = 1.
+                elif item.tag == 'flow':
+                    begin = float(item.get('begin', 0))
+                    end = float(item.get('end', start + 3600))
+                    span = max(0., min(end, start + 3600) - max(begin, start))
+                    if span == 0:
+                        continue
+                    if 'number' in item.attrib:
+                        count = float(item.get('number')) * span / (end - begin)
+                    elif 'vehsPerHour' in item.attrib:
+                        count = float(item.get('vehsPerHour')) * span / 3600
+                    elif 'period' in item.attrib:
+                        count = span / float(item.get('period'))
+                    else:
+                        count = span * float(item.attrib['probability'])
+                    n_flow += 1
+                else:
+                    continue
+                edge = item.get('from')
+                if not edge and item.find('route') is not None:
+                    edge = item.find('route').get('edges').split()[0]
+                origins[edge or '?'] += count
+    total = sum(origins.values())
+    cv = None
+    if len(origins) > 1 and '?' not in origins:
+        cv = round(float(np.std(list(origins.values())) / np.mean(list(origins.values()))), 2)
+    return dict(route_files=names, begin_s=start, nominal_vehicles=round(total, 3),
+                vehicles_first_hour=round(total), per_incoming_lane=round(total / n_incoming, 1),
+                flows=n_flow, trips=veh, origin_cv=cv)
 
 
 def learning(net):
@@ -143,19 +152,21 @@ def main():
     os.makedirs(os.path.join(REPO, 'results', 'T24'), exist_ok=True)
     with open(os.path.join(REPO, 'results', 'T24', 'diagnosis.json'), 'w') as f:
         json.dump(res, f, indent=1)
-    md = ['# T24 diagnosis (static + lab-PC logs)', '',
-          '| Network | J | lanes/junction | phases/junction | shapes | pad share | aliased | veh/h | veh/lane/h | origin CV | '
-          'test (3 seeds) | paper | best ep | collapse x | within-5% ep | params | mixer share |',
-          '|' + '---|' * 17]
+    md = ['# T24 diagnosis (worker demand + historical lab logs)', '',
+          '| Network | J | lanes/junction | phases/junction | shapes | pad share | aliased | nominal veh/h | veh/lane/h | origin CV | '
+          'test (3 seeds) | best ep | collapse x | within-5% ep | params | mixer share |',
+          '|' + '---|' * 16]
     for net in NETS:
         r = res[net]
         s, d, L = r['structure'], r['demand'], r['learning']
-        md.append('| {} | {} | {}-{} | {}-{} | {} | {:.0%} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.0%} |'.format(
+        md.append('| {} | {} | {}-{} | {}-{} | {} | {:.0%} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.0%} |'.format(
             LABEL[net], s['junctions'], min(s['lanes']), max(s['lanes']), min(s['phases']), max(s['phases']),
             s['shapes'], s['pad_share'], s['aliased_pairs'], d.get('vehicles_first_hour'), d.get('per_incoming_lane'),
-            d.get('origin_cv'), ' / '.join('{:.3f}'.format(x['test']) for x in L), PAPER[net],
+            d['origin_cv'] if d['origin_cv'] is not None else '-', ' / '.join('{:.3f}'.format(x['test']) for x in L),
             ' / '.join(str(x['best_ep']) for x in L), ' / '.join(str(x['collapse_ratio']) for x in L),
             ' / '.join(str(x['within5_ep']) for x in L), L[0]['params'], r['mixer_share']))
+    md += ['', 'Nominal scheduled demand uses the worker configuration. Fractional flow totals can differ from '
+           'SUMO vehicle counts. Grid 5x5 training logs predate the isolated traffic seed fix.']
     with open(os.path.join(REPO, 'results', 'T24', 'diagnosis.md'), 'w') as f:
         f.write('\n'.join(md) + '\n')
     print('\n'.join(md))

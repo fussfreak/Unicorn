@@ -35,8 +35,7 @@ def output_ild(env, ild):
 
 
 def output_flows(flow_rate, seed=None):
-    if seed is not None:
-        np.random.seed(seed)
+    # The OD schedule is deterministic. SUMO gets its seed separately.
     FLOW_NUM = 6
     flows = []
     flows1 = []

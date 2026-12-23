@@ -114,6 +114,23 @@ def main():
     reserved = set(SUMO_PARAMS.TEST_SEEDS) | set(SUMO_PARAMS.VAL_SEEDS)
     hits = sum(matsc.draw_train_seed() in reserved for _ in range(20000))
     check('20000 draws, none reserved', hits == 0, '{} hits'.format(hits))
+    from maps.grid_network_5_5.build_file import output_flows
+    def schedule(interval):
+        stream = np.random.RandomState(1)
+        seeds = []
+        for ep in range(1500):
+            seeds.append(matsc.draw_train_seed(stream, {98539}))
+            if (ep + 1) % interval == 0:
+                output_flows(1100, 925, 0, seed=5046)
+        return seeds
+    before = np.random.get_state()
+    one = schedule(25)
+    two = schedule(50)
+    route = output_flows(1100, 925, .1, seed=7)
+    check('Grid 5x5: validation cadence, deterministic routes, no global RNG reset or reserved seeds',
+          one == two and len(set(one)) > 1450 and not set(one).intersection(reserved | {98539})
+          and route == output_flows(1100, 925, .1, seed=7)
+          and all(np.array_equal(x, y) for x, y in zip(before, np.random.get_state())))
 
     # 5. environment and SUMO
     use_env_sumo()

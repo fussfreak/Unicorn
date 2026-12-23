@@ -148,7 +148,7 @@ class ArlgosEnv(MATSC_Env):
         """The SUMO lanes behind one configured incoming lane (Ingolstadt replaces some)."""
         return self.tls_dict[tls_id].replaced_lane_dict.get(lane, [lane])
 
-    def graph_spec(self, max_hops=8, max_len=1500.0, movements=False):
+    def graph_spec(self, max_hops=8, max_len=1500.0, movements=False, phase_pressure=False):
         """Everything models/Arlgos.py needs to build the graph, as plain numpy arrays.
 
         node_agent (N,)       junction index of every node
@@ -236,6 +236,31 @@ class ArlgosEnv(MATSC_Env):
                 'phase_w': phase_w, 'phase_mask': phase_mask, 'static': static, 'f_dyn': F_DYN}
         if movements:
             spec.update(self.movement_spec(net))
+        if phase_pressure:
+            # Prefer exact receiving lanes. Across unsignalised links fall back to
+            # the next observed approach, using the graph's existing search limits.
+            direct = {}
+            for idx, (t, lane) in enumerate(zip(self.node_tls, self.node_lane)):
+                for phys in self.physical_lanes(t, lane):
+                    direct.setdefault(phys, set()).add(idx)
+
+            def receivers(t, out_lane):
+                dest = set()
+                for phys in self.physical_lanes(t, out_lane):
+                    match = {i for i in direct.get(phys, ()) if self.node_tls[i] != t}
+                    dest.update(match or next_signal_nodes(edge_of(phys), tls_index[t]))
+                return dest
+
+            pressure = np.zeros_like(phase_w)
+            offset = 0
+            for k, t in enumerate(self.rl_tls_list):
+                tls = self.tls_dict[t]
+                links = [(offset + self.lanes[t].index(src), receivers(t, dst))
+                         for src, dst in tls.traffic_movement_list]
+                for p, code in enumerate(tls.valid_phase_list):
+                    pressure[k, p] = pressure_row(n, code, links)
+                offset += len(self.lanes[t])
+            spec['phase_pressure'] = pressure
         return spec
 
     def movement_dir(self, net, tls_id, in_lane, out_lane):
@@ -303,6 +328,7 @@ class ArlgosEnv(MATSC_Env):
 
     def reset_vars(self):
         super(ArlgosEnv, self).reset_vars()
+        self.entered = self.arrived = self.teleports = 0
         if hasattr(self, 'lanes'):                   # not yet during MATSC_Env.__init__
             self._reset_trackers()
 
@@ -381,12 +407,21 @@ class ArlgosEnv(MATSC_Env):
             out[t] = x
         return out
 
-    def check_terminal(self):
-        """T24 round 4: with record_flow set (greedy episodes, runner_arlgos), keep the vehicles still waiting
-        to enter the network and those inside it, read just before MATSC_Env closes SUMO. Read-only."""
+    def step_a_sumo_step(self):
+        super(ArlgosEnv, self).step_a_sumo_step()
         if getattr(self, 'record_flow', False):
+            self.entered += traci.simulation.getDepartedNumber()
+            self.arrived += traci.simulation.getArrivedNumber()
+            self.teleports += traci.simulation.getStartingTeleportNumber()
+
+    def check_terminal(self):
+        """Snapshot flow immediately before the parent closes the simulation."""
+        horizon = self.max_test_step if self.test else self.max_sumo_step
+        if getattr(self, 'record_flow', False) and traci.simulation.getTime() - self.start_simulation_step >= horizon:
             self.flow_end = {'pending': len(traci.simulation.getPendingVehicles()),
-                             'in_net': traci.vehicle.getIDCount()}
+                             'in_net': traci.vehicle.getIDCount(), 'entered': self.entered,
+                             'arrived': self.arrived, 'teleports': self.teleports,
+                             'completion': self.arrived / float(self.sumo_step)}
         return super(ArlgosEnv, self).check_terminal()
 
     def calculate_reward(self):
@@ -406,3 +441,19 @@ class ArlgosEnv(MATSC_Env):
         """Mean over the decision points of the evaluator's queue (halting vehicles per
         incoming lane, whole lane). The checkpoint-selection score."""
         return float(np.mean(self.queue_series)) if self.queue_series else float('nan')
+
+
+def pressure_row(n, code, links):
+    """Mean signed count difference across green links. Unobserved destinations contribute zero."""
+    if len(code) != len(links):
+        raise ValueError('phase and movement counts disagree')
+    row = np.zeros(n, dtype=np.float32)
+    total = 0.
+    for ch, (source, targets) in zip(code, links):
+        weight = code_weight(ch)
+        if weight:
+            total += weight
+            row[source] += weight
+            if targets:
+                row[sorted(targets)] -= weight / len(targets)
+    return row / total if total else row

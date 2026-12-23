@@ -14,6 +14,8 @@ RUNS = [
     ('arterial_network_4_4', 't24p_iqlnb05tauema_arterial_network_4_4_seed1', 'IQL + nb_reward 0.5'),
     ('arterial_network_4_4', 't24p_iqlg95tauema_arterial_network_4_4_seed1', 'IQL + gamma 0.95'),
     ('arterial_network_4_4', 't24p_iqlnb05g95tauema_arterial_network_4_4_seed1', 'IQL + nb_reward 0.5 + gamma 0.95'),
+    ('arterial_network_4_4', 't24p_iqlnb05g95tauema_arterial_network_4_4_seed2', 'IQL + nb_reward 0.5 + gamma 0.95 (seed 2)'),
+    ('grid_network_5_5', 't24p_iqlnb05g95tauema_grid_network_5_5_seed1', 'IQL + nb_reward 0.5 + gamma 0.95'),
     ('grid_network_5_5', 't24p_iqlg95tauema_grid_network_5_5_seed1', 'IQL + gamma 0.95'),
 ]
 LAB = {  # lab-PC IQL seed 1 (same code, other machine): validation queue at the same episodes, for reference
@@ -30,24 +32,28 @@ def read(path):
 
 
 def main():
-    md = ['# T24 round 4 probes (validation only, seed 1, laptop)', '',
+    md = ['# T24 round 4 probes (validation only, laptop, seed 1 unless marked)', '',
           'queue = mean validation queue over seeds 5042-5046 (lower is better); pending = vehicles still waiting '
           'to enter the network at the end of the hour (blocked demand); in = vehicles inside it.', '']
+    md += ['Grid 5x5 used a repeating traffic seed sequence. These are historical probes only.', '']
+    episodes = (24, 49, 74, 99, 124, 149, 174, 199)
     for net in dict.fromkeys(n for n, _, _ in RUNS):
-        md += ['## ' + net, '', '| Variant | ' + ' | '.join('ep {}'.format(e) for e in (24, 49, 74, 99)) + ' | best |',
-               '|---|' + '---|' * 5]
+        md += ['## ' + net, '', '| Variant | ' + ' | '.join('ep {}'.format(e) for e in episodes) + ' | best |',
+               '|---|' + '---|' * (len(episodes) + 1)]
         lab = {int(r['episode']): float(r['val_queue']) for r in read(os.path.join(REPO, LAB[net]))}
-        md.append('| lab IQL seed 1 (queue only) | ' + ' | '.join(
-            '{:.3f}'.format(lab[e]) if e in lab else '' for e in (24, 49, 74, 99)) + ' | |')
+        if lab:
+            md.append('| lab IQL seed 1 (queue only) | ' + ' | '.join(
+                '{:.3f}'.format(lab[e]) if e in lab else '' for e in episodes)
+                + ' | {:.3f} (full run) |'.format(min(lab.values())))
         for n, name, label in RUNS:
             if n != net or label is None:
                 continue
             rows = {int(r['episode']): r for r in read(os.path.join(REPO, 'Train_MATSC', name, 'val.csv'))}
             if not rows:
-                md.append('| {} | not run yet | | | | |'.format(label))
+                md.append('| {} | no local log |'.format(label) + ' |' * len(episodes))
                 continue
             cells = []
-            for e in (24, 49, 74, 99):
+            for e in episodes:
                 r = rows.get(e)
                 cells.append('' if r is None else '{:.3f} (pend {}, in {})'.format(
                     float(r['val_queue']), r.get('pending', '?'), r.get('in_net', '?')))

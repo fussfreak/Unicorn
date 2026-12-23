@@ -28,7 +28,7 @@ def run_episode(env, agent, episode, train=True, seed=None):
     else:
         obs_dict = env.reset_seeded(seed)
     obs, cur = env.flat_obs(obs_dict), env.current_phases()
-    env.record_flow, env.flow_end = not train, None
+    env.record_flow, env.flow_end = not train and getattr(env, 'collect_flow', False), None
     done, steps, reward_sum, switches, losses = False, 0, 0.0, 0.0, []
     while not done:
         actions = agent.act(obs, cur, episode) if train else agent.greedy(obs, cur)

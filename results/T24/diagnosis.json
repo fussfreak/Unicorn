@@ -45,11 +45,16 @@
    "n_incoming": 96
   },
   "demand": {
+   "route_files": [
+    "arterial_network_4_4.rou.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 2484.0,
    "vehicles_first_hour": 2484,
    "per_incoming_lane": 25.9,
    "flows": 0,
    "trips": 2484,
-   "origin_cv": NaN
+   "origin_cv": 0.26
   },
   "learning": [
    {
@@ -147,11 +152,16 @@
    "n_incoming": 192
   },
   "demand": {
+   "route_files": [
+    "grid_network_4_4.rou.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 1473.0,
    "vehicles_first_hour": 1473,
    "per_incoming_lane": 7.7,
    "flows": 0,
    "trips": 1473,
-   "origin_cv": NaN
+   "origin_cv": 0.08
   },
   "learning": [
    {
@@ -267,11 +277,16 @@
    "n_incoming": 150
   },
   "demand": {
-   "vehicles_first_hour": 6200,
-   "per_incoming_lane": 41.3,
-   "flows": 204,
+   "route_files": [
+    "grid_network_5_5_1.rou.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 3681.25,
+   "vehicles_first_hour": 3681,
+   "per_incoming_lane": 24.5,
+   "flows": 84,
    "trips": 0,
-   "origin_cv": 2.48
+   "origin_cv": 0.26
   },
   "learning": [
    {
@@ -353,6 +368,11 @@
    "n_incoming": 33
   },
   "demand": {
+   "route_files": [
+    "cologne_network_8.rou.xml"
+   ],
+   "begin_s": 25200.0,
+   "nominal_vehicles": 2046.0,
    "vehicles_first_hour": 2046,
    "per_incoming_lane": 62.0,
    "flows": 0,
@@ -465,6 +485,11 @@
    "n_incoming": 158
   },
   "demand": {
+   "route_files": [
+    "ingolstadt_network_21.rou.xml"
+   ],
+   "begin_s": 57600.0,
+   "nominal_vehicles": 4281.0,
    "vehicles_first_hour": 4281,
    "per_incoming_lane": 27.1,
    "flows": 0,
@@ -591,6 +616,11 @@
    "n_incoming": 116
   },
   "demand": {
+   "route_files": [
+    "monaco_network_30_1.rou.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 2383.333,
    "vehicles_first_hour": 2383,
    "per_incoming_lane": 20.5,
    "flows": 88,
@@ -719,11 +749,19 @@
    "n_incoming": 132
   },
   "demand": {
+   "route_files": [
+    "osm_pt.rou.xml",
+    "osm.passenger.trips.xml",
+    "osm.truck.trips.xml",
+    "osm.bus.trips.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 15044.362,
    "vehicles_first_hour": 15044,
    "per_incoming_lane": 114.0,
    "flows": 1,
    "trips": 15039,
-   "origin_cv": 1.37
+   "origin_cv": null
   },
   "learning": [
    {
@@ -803,11 +841,16 @@
    "n_incoming": 85
   },
   "demand": {
+   "route_files": [
+    "fenglin_y2z_t.rou.xml"
+   ],
+   "begin_s": 0.0,
+   "nominal_vehicles": 6677.0,
    "vehicles_first_hour": 6677,
    "per_incoming_lane": 78.6,
    "flows": 0,
    "trips": 6677,
-   "origin_cv": NaN
+   "origin_cv": 0.84
   },
   "learning": [
    {

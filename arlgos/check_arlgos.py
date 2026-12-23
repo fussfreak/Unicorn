@@ -276,6 +276,26 @@ def t24_graph_checks(net):
     tag = net.split('_network')[0]
     env = ArlgosEnv(server_number=186, test=False)
     spec = env.graph_spec(movements=True)
+    from env.arlgos_env import pressure_row
+    from driver_arlgos import flow_choice
+    ps = env.graph_spec(movements=True, phase_pressure=True)
+    base = ArlgosAgent(spec, episodes=4, seed=7, algo='iql')
+    trial = ArlgosAgent(ps, episodes=4, seed=7, algo='iql', phase_pressure=True)
+    x = torch.rand(2, env.n_nodes, 4)
+    cur = torch.zeros(2, env.n_agents, dtype=torch.long)
+    q = trial.net(x, cur)
+    same_init = torch.equal(q, base.net(x, cur))
+    q.square().mean().backward()
+    row = pressure_row(4, 'Ggr', [(0, {1, 2}), (3, set()), (1, {3})])
+    check(tag + ' pressure signs, zero initial residual, +1 parameter, gradient, padded zeros',
+          same_init and np.allclose(row, [2/3, -1/3, -1/3, 1/3])
+          and trial.n_parameters() == base.n_parameters() + 1
+          and trial.net.pressure_gain.grad.abs().item() > 0
+          and not ps['phase_pressure'][ps['phase_mask'] == 0].any())
+    hist = [dict(episode=i, val_queue=v, completion=c)
+            for i, (v, c) in enumerate([(0.1, 0.2), (0.6, 0.96), (0.8, 1.), (0.6, 0.97)])]
+    check(tag + ' validation only: reject a low queue with blocked flow, earlier tie wins',
+          flow_choice(hist, .05)['episode'] == 1 and flow_choice(hist, 0)['episode'] == 2)
     j, pmax = env.n_agents, env.max_phases
     problems = []
 
@@ -862,15 +882,15 @@ def sumo_checks():
           'eval tests it', ok, detail)
     shutil.rmtree(run_dir, ignore_errors=True)
 
-    # 22. T24 round 4: --nb_reward with --val_flow end to end
+    # 22. Flow selection and the pressure branch also exercise EMA and resume.
     name = '_check_r4'
     run_dir = os.path.join(REPO, 'Train_MATSC', name)
     shutil.rmtree(run_dir, ignore_errors=True)
-    t1 = run(name, ['--episodes', '4', '--server', '188', '--stop_after', '2', '--algo', 'iql', '--nb_reward', '0.5',
-                    '--val_flow'])
-    bad = run(name, ['--episodes', '4', '--server', '188', '--resume', '--algo', 'iql', '--val_flow'])
-    t2 = run(name, ['--episodes', '4', '--server', '188', '--resume', '--algo', 'iql', '--nb_reward', '0.5',
-                    '--val_flow'])
+    flags = ['--episodes', '4', '--server', '188', '--algo', 'iql', '--nb_reward', '0.5', '--val_flow',
+             '--phase_pressure', '--flow_tolerance', '0.05', '--ema', '0.001']
+    t1 = run(name, flags + ['--stop_after', '2'])
+    bad = run(name, flags + ['--nb_reward', '0', '--resume'])
+    t2 = run(name, flags + ['--resume'])
     recorded = {}
     if os.path.exists(os.path.join(run_dir, 'config.json')):
         with open(os.path.join(run_dir, 'config.json')) as f:
@@ -885,6 +905,15 @@ def sumo_checks():
     ev = subprocess.run([sys.executable, os.path.join(HERE, 'eval_arlgos.py'), '--run', run_dir, '--n_seeds', '1',
                          '--sim_seconds', '150', '--server', '189'], cwd=REPO, capture_output=True, text=True)
     refused = bad.returncode != 0 and '--nb_reward' in (bad.stdout + bad.stderr)
+    if ev.returncode == 0:
+        with open(os.path.join(run_dir, 'eval', 'test.json')) as f:
+            result = json.load(f)
+        with open(os.path.join(run_dir, 'done.json')) as f:
+            done = json.load(f)
+        flow_ok &= (result['checkpoint_episode'] == done['selection']['episode']
+                    and len(vals) == 2 and len(result['flow']) == 1
+                    and result['flow'][0]['arrived'] == round(result['per_seed']['completion'][0] * 150)
+                    and float(vals[-1]['pressure_gain']) != 0)
     ok = (t1.returncode == 0 and t2.returncode == 0 and refused and recorded.get('nb_reward') == 0.5
           and recorded.get('val_flow') is True and len(trained) == 4 and flow_ok and ev.returncode == 0)
     detail = '' if ok else 'train {} resume {} refused {} recorded {} rows {} flow {} {} eval {}{}'.format(

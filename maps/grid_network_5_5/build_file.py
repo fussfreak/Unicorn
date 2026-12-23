@@ -24,7 +24,7 @@ def gen_random_rou_file(net_path, route_path, seed):
         '--trip-attributes', "departLane=\"best\" departSpeed=\"random\" departPos=\"random\""]))
 
 
-def init_routes(density):
+def init_routes(density, rng):
     init_flow = '  <flow id="i_%s" departPos="random_free" from="%s" to="%s" begin="0" end="1" departLane="%d" departSpeed="0" number="%d" type="type1"/>\n'
     output = ''
     in_nodes = [5, 10, 15, 20, 25, 21, 16, 11, 6, 1,
@@ -40,7 +40,7 @@ def init_routes(density):
 
     def get_od(node1, node2, k, lane=0):
         source_edge = '%s_%s' % (node1, node2)
-        sink_edge = np.random.choice(sink_edges)
+        sink_edge = rng.choice(sink_edges)
         return init_flow % (str(k), source_edge, sink_edge, lane, car_num)
 
     # streets
@@ -93,14 +93,13 @@ def output_flows(peak_flow1, peak_flow2, density, seed=None):
     flow3: x1, x2, x3, x4, x5 -> x15, x14, x13, x12, x11
     flow4: x6, x7, x8, x9, x10 -> x20, x19, x18, x17, x16
     """
-    if seed is not None:
-        np.random.seed(seed)
+    # Route generation must never reseed the caller's episode sampler.
     ext_flow = '  <flow id="f_%s" departPos="random_free" from="%s" to="%s" begin="%d" end="%d" vehsPerHour="%d" type="type1"/>\n'
     str_flows = '<routes>\n'
     str_flows += '  <vType id="type1" length="5" accel="5" decel="10"/>\n'
     # initial traffic dist
     if density > 0:
-        str_flows += init_routes(density)
+        str_flows += init_routes(density, np.random.RandomState(seed))
 
     # create external origins and destinations for flows
     srcs = []

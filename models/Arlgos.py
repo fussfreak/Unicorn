@@ -118,7 +118,7 @@ class ArlgosNet(nn.Module):
     """
 
     def __init__(self, spec, conv='flow', inter=True, agent_id=True, hidden=HIDDEN_DIM, out_dim=OUT_DIM,
-                 n_layers=N_LAYERS, head_hidden=HEAD_HIDDEN, norm='none', phase_head='lane'):
+                 n_layers=N_LAYERS, head_hidden=HEAD_HIDDEN, norm='none', phase_head='lane', phase_pressure=False):
         super(ArlgosNet, self).__init__()
         if conv not in CONVS:
             raise ValueError('conv must be one of {}, got {!r}'.format(CONVS, conv))
@@ -127,6 +127,13 @@ class ArlgosNet(nn.Module):
         if phase_head not in PHASE_HEADS:
             raise ValueError('phase_head must be one of {}, got {!r}'.format(PHASE_HEADS, phase_head))
         self.norm, self.phase_head = norm, phase_head
+        if phase_pressure:
+            if not inter or 'phase_pressure' not in spec:
+                raise ValueError('phase_pressure needs inter-junction edges and a pressure graph')
+            self.register_buffer('pressure_map', torch.tensor(spec['phase_pressure'], dtype=torch.float32),
+                                 persistent=False)
+            # Start with the control policy. TD learning sets the shared gain.
+            self.pressure_gain = nn.Parameter(torch.zeros(()))
         self.out_dim = out_dim
         self.conv, self.inter, self.agent_id = conv, bool(inter), bool(agent_id)
         self.n_nodes = int(spec['a_nb'].shape[0])
@@ -204,6 +211,9 @@ class ArlgosNet(nn.Module):
             ids = torch.eye(self.n_agents, dtype=h.dtype, device=h.device)
             parts.append(ids.view(1, self.n_agents, 1, self.n_agents).expand(b, -1, self.max_phases, -1))
         q = self.head(torch.cat(parts, dim=-1)).squeeze(-1)
+        if hasattr(self, 'pressure_gain'):
+            # Efficient Pressure-inspired residual using only the observed count channel.
+            q = q + self.pressure_gain * torch.einsum('jpn,bn->bjp', self.pressure_map, x[:, :, 0])
         if return_junction:
             return q, c
         return q
@@ -342,7 +352,7 @@ class ArlgosAgent(object):
                  lr=5e-4, gamma=0.99, batch_size=32, memory_size=20000, target_update=50,
                  eps_decay=0.82, eps_min=None, pretrain_eps=2, hidden=HEAD_HIDDEN,
                  mixer_embed=MIXER_EMBED, grad_clip=1.0, bootstrap_timeout=True, mixer='state', norm='none',
-                 phase_head='lane', target_tau=0.0, ema=0.0, local_td=0.0, nb_reward=0.0):
+                 phase_head='lane', target_tau=0.0, ema=0.0, local_td=0.0, nb_reward=0.0, phase_pressure=False):
         if not (0.0 <= float(target_tau) < 1.0 and 0.0 <= float(ema) < 1.0):
             raise ValueError('target_tau and ema must be in [0, 1), got {} and {}'.format(target_tau, ema))
         if float(local_td) < 0.0 or (float(local_td) > 0.0 and algo == 'iql'):
@@ -366,7 +376,7 @@ class ArlgosAgent(object):
         self.eps_decay, self.pretrain_eps = float(eps_decay), int(pretrain_eps)
         self.bootstrap_timeout = bool(bootstrap_timeout)
         self.net = ArlgosNet(spec, conv=conv, inter=inter, agent_id=agent_id, head_hidden=hidden, norm=norm,
-                             phase_head=phase_head)
+                             phase_head=phase_head, phase_pressure=phase_pressure)
         self.tgt = copy.deepcopy(self.net)
         self.n_agents, self.max_phases, self.n_nodes = self.net.n_agents, self.net.max_phases, self.net.n_nodes
         self.f_dyn = int(spec['f_dyn'])
@@ -584,4 +594,7 @@ ARCH_DEFAULTS = {'mixer': 'state', 'norm': 'none', 'phase_head': 'lane'}
 
 def arch_kwargs(cfg):
     """The T24 architecture options of a run, from its config.json (older runs: the defaults)."""
-    return {k: cfg.get(k, v) for k, v in ARCH_DEFAULTS.items()}
+    arch = {k: cfg.get(k, v) for k, v in ARCH_DEFAULTS.items()}
+    if cfg.get('phase_pressure'):
+        arch['phase_pressure'] = True
+    return arch

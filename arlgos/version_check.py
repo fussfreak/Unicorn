@@ -88,6 +88,10 @@ def run(args):
 
 def episode_metrics(traffic, trips):
     """Per-episode (= per-seed) values of the six metrics, plus the pooled mean(std) the paper reports."""
+    # A completely jammed episode still has queue, speed, waiting and completion.
+    # Pandas returns NaN for both trip means when no trip finished.
+    if trips.empty:
+        trips = trips.reindex(columns=['episode', 'duration_sec', 'time_loss_sec'])
     per_episode = {}
     for episode, steps in traffic.groupby('episode'):
         finished = trips[trips['episode'] == episode]
